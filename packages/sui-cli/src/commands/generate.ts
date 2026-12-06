@@ -1,6 +1,7 @@
 import type { CommandModule } from 'yargs';
 import {
   codegen,
+  codegenAptos,
   codegenEvm,
   codegenNear,
   codegenSolana,
@@ -12,7 +13,7 @@ import { getDefaultNetwork } from '../utils';
 
 type Options = {
   'config-path'?: string;
-  target?: 'sui' | 'evm' | 'solana' | 'near';
+  target?: 'sui' | 'evm' | 'solana' | 'near' | 'aptos';
   network?: 'mainnet' | 'testnet' | 'devnet' | 'localnet' | 'default';
   mode?: 'user_pays' | 'dapp_subsidizes';
 };
@@ -27,7 +28,7 @@ const commandModule: CommandModule<Options, Options> = {
   builder: {
     target: {
       type: 'string',
-      choices: ['sui', 'evm', 'solana', 'near'] as const,
+      choices: ['sui', 'evm', 'solana', 'near', 'aptos'] as const,
       default: 'sui',
       desc: 'Chain target'
     },
@@ -54,7 +55,12 @@ const commandModule: CommandModule<Options, Options> = {
     try {
       if (!configPath) throw new Error('Config path is required');
       if (target && target !== 'sui') {
-        const generator = { evm: codegenEvm, solana: codegenSolana, near: codegenNear }[target];
+        const generator = {
+          evm: codegenEvm,
+          solana: codegenSolana,
+          near: codegenNear,
+          aptos: codegenAptos
+        }[target];
         await generateFromConfig(configPath, generator);
         console.log(chalk.green(`${target.toUpperCase()} contract code generated.`));
         handlerExit();

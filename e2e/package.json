@@ -15,6 +15,8 @@
     "test:watch": "vitest --config vitest.config.ts"
   },
   "dependencies": {
+    "@0xobelisk/aptos-cli": "link:../packages/aptos-cli",
+    "@0xobelisk/aptos-client": "link:../packages/aptos-client",
     "@0xobelisk/client": "link:../packages/client",
     "@0xobelisk/sui-cli": "link:../packages/sui-cli",
     "@0xobelisk/sui-client": "link:../packages/sui-client",

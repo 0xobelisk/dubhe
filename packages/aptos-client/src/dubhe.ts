@@ -132,6 +132,7 @@ export class Dubhe {
     secretKey,
     networkType,
     fullnodeUrls,
+    faucetUrl,
     packageId,
     metadata,
     signatureType
@@ -149,7 +150,12 @@ export class Dubhe {
     });
     // Init the rpc provider
     fullnodeUrls = fullnodeUrls || [getDefaultURL(networkType ?? Network.TESTNET).fullNode];
-    this.aptosInteractor = new AptosInteractor(fullnodeUrls, networkType ?? Network.TESTNET);
+    this.aptosInteractor = new AptosInteractor(
+      fullnodeUrls,
+      networkType ?? Network.TESTNET,
+      undefined,
+      faucetUrl
+    );
 
     this.packageId = packageId;
     if (metadata !== undefined) {

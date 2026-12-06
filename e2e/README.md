@@ -70,3 +70,22 @@ pnpm --filter dubhe-e2e-test test:integration tests/integration/multi-chain-coun
 ```
 
 `DUBHE_NEAR_DATA_KEY` can supply a bearer token for the feed. For a local sandbox, use its RPC URL and a local receipt feed instead of the testnet URLs. The fixture creates a fresh NEAR contract account for each run. After the first receipt of a two-receipt transaction has been indexed, the fixture closes SQLite and opens it again before indexing the second receipt. It then forces both blocks to replay and verifies that exactly one row exists for each receipt and that the other three chains' values are unchanged.
+
+## Aptos and the five-chain Counter regression
+
+`dubhe generate --target aptos --config-path e2e/counter.config.ts` writes Move resource, view and module-event bindings to `e2e/aptos/counter/sources/codegen`. The Counter's `inc` entry point calls those bindings. Aptos supports unkeyed user and global resources with unsigned integer, boolean and address fields.
+
+The shared Aptos adapter at `@0xobelisk/client/aptos` takes the existing `Dubhe` SDK instance from `@0xobelisk/aptos-client`. The fixture compiles the generated Move package with the same `compilePackage` and `getPackageBytesToPublish` helpers used by the Aptos CLI's publish and upgrade commands. The adapter reuses the SDK's signing, publication, view and entry-function methods. The deployment manifest records the publisher address, publication transaction and ledger version.
+
+Start `aptos node run-localnet --no-txn-stream` alongside the other four networks. Use Aptos CLI 9.6.0 for the pinned Move framework in this fixture. Set the NEAR variables from the four-chain setup and run:
+
+```sh
+DUBHE_MULTICHAIN_E2E=1 DUBHE_APTOS_E2E=1 \
+pnpm --filter dubhe-e2e-test test:integration tests/integration/multi-chain-counter.test.ts
+```
+
+The Aptos fullnode and faucet default to `http://127.0.0.1:8080/v1` and `http://127.0.0.1:8081`. Override them with `DUBHE_APTOS_RPC` and `DUBHE_APTOS_FAUCET`. `DUBHE_APTOS_BIN` selects the Aptos CLI executable and `DUBHE_APTOS_FRAMEWORK_DIR` can point to a local checkout of the pinned `aptos-move/framework/aptos-framework` directory.
+
+Use `--epoch-duration-ms 3600000` with `sui start --force-regenesis --with-faucet` to keep the Sui deployment checkpoint available throughout a local five-chain run.
+
+`createAptosSource` reads committed transactions from the deployment's ledger version in bounded pages. It checks the chain ID and contiguous versions before committing events, and filters by the publishing account and generated module event type. The fixture checks the Aptos view and index, verifies that queries against another chain ID, deployment address or owner return empty, and reopens SQLite to verify the persisted result.

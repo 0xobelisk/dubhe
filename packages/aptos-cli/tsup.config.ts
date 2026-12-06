@@ -1,7 +1,7 @@
 import { defineConfig } from 'tsup';
 
 export default defineConfig({
-  entry: ['src/dubhe.ts'],
+  entry: ['src/dubhe.ts', 'src/package.ts'],
   target: 'esnext',
   format: ['esm'],
   dts: false,

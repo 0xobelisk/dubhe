@@ -17,7 +17,9 @@ import {
   PaginationArgs,
   InputViewFunctionData,
   MoveValue,
-  SimpleTransaction
+  SimpleTransaction,
+  TransactionResponse,
+  getAptosFullNode
 } from '@aptos-labs/ts-sdk';
 import { getDefaultURL } from './defaultConfig';
 import { delay } from './util';
@@ -33,7 +35,12 @@ export class AptosInteractor {
   public currentClient: Aptos;
   public network: NetworkType;
 
-  constructor(fullNodeUrls: string[], network: NetworkType, indexerUrl?: string) {
+  constructor(
+    fullNodeUrls: string[],
+    network: NetworkType,
+    indexerUrl?: string,
+    faucetUrl?: string
+  ) {
     if (fullNodeUrls.length === 0) throw new Error('fullNodeUrls must not be empty');
     this.clients = fullNodeUrls.map((url) => {
       const config = getDefaultURL(network);
@@ -42,7 +49,7 @@ export class AptosInteractor {
           fullnode: url,
           network: config.network ?? Network.CUSTOM,
           indexer: indexerUrl ?? config.indexer,
-          faucet: config.faucet,
+          faucet: faucetUrl ?? config.faucet,
           pepper: config.pepper,
           prover: config.prover
         })
@@ -68,6 +75,21 @@ export class AptosInteractor {
   switchToNextClient() {
     const currentClientIdx = this.clients.indexOf(this.currentClient);
     this.currentClient = this.clients[(currentClientIdx + 1) % this.clients.length];
+  }
+
+  getLedgerInfo() {
+    return this.currentClient.getLedgerInfo();
+  }
+
+  async getTransactionPage(start: bigint, limit: number) {
+    // The SDK's getTransactions follows server cursors. The indexer needs exactly one bounded request.
+    const { data, headers } = await getAptosFullNode<{}, TransactionResponse[]>({
+      aptosConfig: this.currentClient.config,
+      originMethod: 'getTransactionPage',
+      path: 'transactions',
+      params: { start: start.toString(), limit }
+    });
+    return { transactions: data, chainId: String(headers['x-aptos-chain-id']) };
   }
 
   async buildTransaction({

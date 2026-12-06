@@ -11,7 +11,7 @@ import {
 } from '../indexed/types';
 
 interface DeploymentPointer extends Deployment {
-  /** First checkpoint, block or slot to index, inclusive. */
+  /** First checkpoint, block, slot or ledger version to index, inclusive. */
   startHeight: string;
   transaction: string;
 }
@@ -35,7 +35,16 @@ export interface NearDeployment extends DeploymentPointer {
   chain: 'near';
 }
 
-export type DeploymentEntry = SuiDeployment | EvmDeployment | SolanaDeployment | NearDeployment;
+export interface AptosDeployment extends DeploymentPointer {
+  chain: 'aptos';
+}
+
+export type DeploymentEntry =
+  | SuiDeployment
+  | EvmDeployment
+  | SolanaDeployment
+  | NearDeployment
+  | AptosDeployment;
 
 export interface DeploymentManifest {
   version: 1;

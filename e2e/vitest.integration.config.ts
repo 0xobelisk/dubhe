@@ -7,6 +7,12 @@ export default defineConfig({
     // resolves transitive deps (debug, find-up, …) from each package's own
     // node_modules regardless of which directory the import originates from.
     alias: {
+      '@0xobelisk/aptos-cli/package': path.resolve(
+        __dirname,
+        '../packages/aptos-cli/src/package.ts'
+      ),
+      '@0xobelisk/aptos-client': path.resolve(__dirname, '../packages/aptos-client/src/index.ts'),
+      '@0xobelisk/client/aptos': path.resolve(__dirname, '../packages/client/src/aptos/index.ts'),
       '@0xobelisk/client/deployment': path.resolve(
         __dirname,
         '../packages/client/src/deployment/index.ts'

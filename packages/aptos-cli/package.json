@@ -18,7 +18,11 @@
   "author": "team@obelisk.build",
   "type": "module",
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/index.js",
+    "./package": {
+      "types": "./src/package.ts",
+      "import": "./dist/package.js"
+    }
   },
   "types": "src/index.ts",
   "bin": {
@@ -39,7 +43,6 @@
   "dependencies": {
     "@0xobelisk/aptos-client": "workspace:*",
     "@0xobelisk/aptos-common": "workspace:*",
-    "@aptos-labs/ts-sdk": "^1.33.1",
     "chalk": "^5.0.1",
     "child_process": "^1.0.2",
     "chokidar": "^3.5.3",

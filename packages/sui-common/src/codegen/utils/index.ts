@@ -6,4 +6,10 @@ export * from './renderMove/generateObjects';
 export * from './renderMove/generateScenes';
 export * from './config';
 export * from './generateLock';
-export { codegenEvm, codegenNear, codegenSolana, generateFromConfig } from '@0xobelisk/codegen';
+export {
+  codegenAptos,
+  codegenEvm,
+  codegenNear,
+  codegenSolana,
+  generateFromConfig
+} from '@0xobelisk/codegen';

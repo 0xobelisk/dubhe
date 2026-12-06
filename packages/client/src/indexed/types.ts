@@ -1,6 +1,6 @@
 import { base58 } from '@scure/base';
 
-const chains = ['sui', 'evm', 'solana', 'near'] as const;
+const chains = ['sui', 'evm', 'solana', 'near', 'aptos'] as const;
 export type Chain = (typeof chains)[number];
 
 export function isChain(value: unknown): value is Chain {
@@ -9,9 +9,9 @@ export function isChain(value: unknown): value is Chain {
 
 export interface Deployment {
   chain: Chain;
-  /** EVM chain ID in decimal, Sui/Solana genesis hash, or NEAR network ID. */
+  /** EVM/Aptos chain ID in decimal, Sui/Solana genesis hash, or NEAR network ID. */
   chainId: string;
-  /** EVM contract address, original Sui package ID, Solana program ID or NEAR account ID. */
+  /** Contract, package, program or account address, depending on the chain. */
   address: string;
 }
 
@@ -70,12 +70,14 @@ export function normalizeDeployment(deployment: Deployment): Deployment {
   if (!isChain(deployment.chain)) {
     throw new Error('Unsupported chain');
   }
-  const validChainId =
-    deployment.chain === 'evm'
-      ? /^[1-9][0-9]*$/.test(deployment.chainId)
-      : deployment.chain === 'near'
-      ? /^[a-z0-9]+(?:[-_.][a-z0-9]+)*$/.test(deployment.chainId)
-      : /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(deployment.chainId);
+  const chainId = deployment.chainId;
+  const validChainId = {
+    evm: () => /^[1-9][0-9]*$/.test(chainId),
+    aptos: () => /^(0|[1-9][0-9]{0,2})$/.test(chainId) && Number(chainId) <= 255,
+    near: () => /^[a-z0-9]+(?:[-_.][a-z0-9]+)*$/.test(chainId),
+    sui: () => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(chainId),
+    solana: () => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(chainId)
+  }[deployment.chain]();
   if (!validChainId) throw new Error(`Invalid ${deployment.chain} chain ID`);
   return { ...deployment, address: normalizeAddress(deployment.chain, deployment.address) };
 }

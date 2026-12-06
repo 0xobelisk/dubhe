@@ -40,6 +40,7 @@ import { expect, it } from 'vitest';
 import { dubheConfig } from '../../counter.config';
 import { sleep } from './setup';
 import { dubheReceipts, prepareNear } from './near-counter';
+import { prepareAptos } from './aptos-counter';
 
 const run = promisify(execFile);
 const root = path.resolve(__dirname, '../..');
@@ -391,14 +392,19 @@ async function prepareSolana(rootDir: string, rpc: string, indexUrl: string) {
   };
 }
 
-const includeNear = process.env.DUBHE_NEAR_E2E === '1';
+const includeAptos = process.env.DUBHE_APTOS_E2E === '1';
+const includeNear = includeAptos || process.env.DUBHE_NEAR_E2E === '1';
 const includeSolana = includeNear || process.env.DUBHE_SOLANA_E2E === '1';
 
 it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
   'deploys, writes, indexes and isolates one Counter schema on ' +
-    ['Sui', 'EVM', ...(includeSolana ? ['Solana'] : []), ...(includeNear ? ['NEAR'] : [])].join(
-      ', '
-    ),
+    [
+      'Sui',
+      'EVM',
+      ...(includeSolana ? ['Solana'] : []),
+      ...(includeNear ? ['NEAR'] : []),
+      ...(includeAptos ? ['Aptos'] : [])
+    ].join(', '),
   async () => {
     const temp = await mkdtemp(path.join(tmpdir(), 'dubhe-multi-chain-'));
     const suiRpc = localEndpoint(process.env.DUBHE_SUI_RPC ?? 'http://127.0.0.1:9000');
@@ -445,20 +451,32 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
           path.join(temp, 'solana/counter/Cargo.lock')
         );
       }
-      const [suiResult, evmResult, solanaResult, nearResult] = await Promise.allSettled([
-        prepareSui(temp, suiRpc, faucet),
-        prepareEvm(temp, evmRpc, indexUrl),
-        solanaRpc ? prepareSolana(temp, solanaRpc, indexUrl) : Promise.resolve(undefined),
-        includeNear ? prepareNear(root, temp, indexUrl) : Promise.resolve(undefined)
-      ]);
+      const [suiResult, evmResult, solanaResult, nearResult, aptosResult] =
+        await Promise.allSettled([
+          prepareSui(temp, suiRpc, faucet),
+          prepareEvm(temp, evmRpc, indexUrl),
+          solanaRpc ? prepareSolana(temp, solanaRpc, indexUrl) : Promise.resolve(undefined),
+          includeNear ? prepareNear(root, temp, indexUrl) : Promise.resolve(undefined),
+          includeAptos
+            ? prepareAptos(
+                root,
+                temp,
+                indexUrl,
+                localEndpoint(process.env.DUBHE_APTOS_RPC ?? 'http://127.0.0.1:8080/v1'),
+                localEndpoint(process.env.DUBHE_APTOS_FAUCET ?? 'http://127.0.0.1:8081')
+              )
+            : Promise.resolve(undefined)
+        ]);
       if (suiResult.status === 'rejected') throw suiResult.reason;
       if (evmResult.status === 'rejected') throw evmResult.reason;
       if (solanaResult.status === 'rejected') throw solanaResult.reason;
       if (nearResult.status === 'rejected') throw nearResult.reason;
+      if (aptosResult.status === 'rejected') throw aptosResult.reason;
       const sui = suiResult.value;
       const evm = evmResult.value;
       const solana = solanaResult.value;
       const near = nearResult.value;
+      const aptos = aptosResult.value;
 
       const manifestFile = path.join(temp, 'dubhe.deployments.json');
       await writeDeploymentManifest(
@@ -467,7 +485,8 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
           sui.deployment,
           evm.deployment,
           ...(solana ? [solana.deployment] : []),
-          ...(near ? [near.deployment] : [])
+          ...(near ? [near.deployment] : []),
+          ...(aptos ? [aptos.deployment] : [])
         ])
       );
       const manifest = await readDeploymentManifest(manifestFile);
@@ -484,10 +503,15 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
       const nearContract = near && nearEntry && near.contract(nearEntry);
       const nearSource = near && nearEntry && near.source(nearEntry);
       const nearQuery = near && nearEntry && { ...nearEntry, resource: 'value', owner: near.owner };
+      const aptosEntry = aptos && getDeployment(manifest, 'aptos', aptos.deployment.chainId);
+      const aptosContract = aptos && aptosEntry && aptos.contract(aptosEntry);
+      const aptosSource = aptos && aptosEntry && aptos.source(aptosEntry);
+      const aptosQuery = aptos &&
+        aptosEntry && { ...aptosEntry, resource: 'value', owner: aptos.owner };
       const suiQuery = { ...suiEntry, resource: 'value', owner: sui.address };
       const solanaQuery = solana &&
         solanaEntry && { ...solanaEntry, resource: 'value', owner: solana.owner };
-      const [firstSui, secondEvm, firstSolana, nearWrites] = await Promise.all([
+      const [firstSui, secondEvm, firstSolana, nearWrites, firstAptos] = await Promise.all([
         sui.increment(),
         evmContract.write({ name: 'inc' }).then(() => evmContract.write({ name: 'inc' })),
         solanaProgram?.write('value', Uint8Array.of(0)),
@@ -499,31 +523,36 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
               gas: 100_000_000_000_000n
             });
             return { first, multiple };
-          })()
+          })(),
+        aptosContract?.write({ module: 'counter', method: 'inc' })
       ]);
-      async function catchUp(expected: string, solanaValue = '1') {
+      async function catchUp(expected: string, solanaValue = '1', aptosValue = '1') {
         const deadline = Date.now() + (solanaSource ? 75_000 : 15_000);
         let observed: Record<string, string | boolean | undefined>;
         do {
           await Promise.all([
             index.sync(suiSource),
             index.sync(evmSource),
-            ...(solanaSource ? [index.sync(solanaSource)] : [])
+            ...(solanaSource ? [index.sync(solanaSource)] : []),
+            ...(aptosSource ? [index.sync(aptosSource)] : [])
           ]);
-          const [suiRecord, evmRecord, solanaRecord] = await Promise.all([
+          const [suiRecord, evmRecord, solanaRecord, aptosRecord] = await Promise.all([
             query.getRecord(suiQuery),
             evmContract.query('value', evm.address),
-            solanaQuery ? query.getRecord(solanaQuery) : undefined
+            solanaQuery ? query.getRecord(solanaQuery) : undefined,
+            aptosQuery ? query.getRecord(aptosQuery) : undefined
           ]);
           observed = {
             sui: suiRecord?.value.value,
             evm: evmRecord?.value.value,
-            ...(solanaQuery && { solana: solanaRecord?.value.value })
+            ...(solanaQuery && { solana: solanaRecord?.value.value }),
+            ...(aptosQuery && { aptos: aptosRecord?.value.value })
           };
           if (
             observed.sui === expected &&
             observed.evm === '2' &&
-            (!solanaQuery || observed.solana === solanaValue)
+            (!solanaQuery || observed.solana === solanaValue) &&
+            (!aptosQuery || observed.aptos === aptosValue)
           ) {
             return;
           }
@@ -542,6 +571,15 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
         transaction: secondEvm.transactionHash
       });
       expect(await evmContract.readResource('value', evm.address)).toEqual({ value: '2' });
+      if (aptos && aptosContract && firstAptos) {
+        expect(await aptosContract.query('value', aptos.owner)).toMatchObject({
+          value: { value: '1' },
+          transaction: firstAptos.transaction,
+          height: firstAptos.version.toString()
+        });
+        expect(await aptosContract.readResource('value', aptos.owner)).toEqual({ value: '1' });
+        expect(await aptosContract.readResource('value', '0xff')).toBeNull();
+      }
 
       if (near && nearEntry && nearSource && nearContract && nearQuery && nearWrites) {
         const { first: firstNear, multiple } = nearWrites;
@@ -642,6 +680,7 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
         expect((await query.getRecord(suiQuery))?.value.value).toBe('1');
         expect((await evmContract.query('value', evm.address))?.value.value).toBe('2');
         if (solanaQuery) expect((await query.getRecord(solanaQuery))?.value.value).toBe('1');
+        if (aptosQuery) expect((await query.getRecord(aptosQuery))?.value.value).toBe('1');
         console.info(
           `NEAR transaction ${multiple.transaction.hash} indexed both receipts in blocks ${ordered
             .map(({ height }) => height)
@@ -697,6 +736,30 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
         ).toBeNull();
       }
 
+      if (aptos && aptosEntry && aptosQuery && aptosContract) {
+        await aptosContract.write({ module: 'counter', method: 'inc' });
+        await aptosContract.write({ module: 'counter', method: 'inc' });
+        const latest = await aptosContract.write({ module: 'counter', method: 'inc' });
+        await catchUp('3', '2', '4');
+        expect(await aptosContract.query('value', aptos.owner)).toMatchObject({
+          value: { value: '4' },
+          transaction: latest.transaction,
+          height: latest.version.toString()
+        });
+        expect(await aptosContract.readResource('value', aptos.owner)).toEqual({ value: '4' });
+        expect(
+          await query.getRecord({
+            ...aptosQuery,
+            chainId: ((Number(aptosEntry.chainId) + 1) % 256).toString()
+          })
+        ).toBeNull();
+        expect(await query.getRecord({ ...aptosQuery, address: '0xff' })).toBeNull();
+        expect(await query.getRecord({ ...aptosQuery, owner: '0xff' })).toBeNull();
+        console.info(
+          `Aptos publication ${aptosEntry.transaction}; final write ${latest.transaction} at version ${latest.version}`
+        );
+      }
+
       index.close();
       index = new MultiChainIndex(database);
       if (solanaSource && solanaQuery) {
@@ -705,6 +768,10 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
       }
       expect((await index.sync(suiSource)).indexed).toBe(0);
       expect((await index.sync(evmSource)).indexed).toBe(0);
+      if (aptosSource && aptosQuery) {
+        expect((await index.sync(aptosSource)).indexed).toBe(0);
+        expect((await query.getRecord(aptosQuery))?.value.value).toBe('4');
+      }
       if (nearQuery) expect((await query.getRecord(nearQuery))?.value.value).toBe('3');
       expect(index.getRecord(suiQuery)?.value.value).toBe('3');
       expect(

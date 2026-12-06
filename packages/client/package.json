@@ -18,6 +18,11 @@
   "license": "Apache-2.0",
   "author": "team@obelisk.build",
   "exports": {
+    "./aptos": {
+      "types": "./dist/aptos/index.d.ts",
+      "import": "./dist/aptos/index.mjs",
+      "require": "./dist/aptos/index.js"
+    },
     "./deployment": {
       "types": "./dist/deployment/index.d.ts",
       "import": "./dist/deployment/index.mjs",
@@ -79,6 +84,7 @@
     "watch:types": "tsc --watch"
   },
   "dependencies": {
+    "@0xobelisk/aptos-client": "workspace:*",
     "@0xobelisk/ecs": "workspace:*",
     "@0xobelisk/graphql-client": "workspace:*",
     "@0xobelisk/grpc-client": "workspace:*",
