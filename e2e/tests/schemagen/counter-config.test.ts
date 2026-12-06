@@ -38,7 +38,12 @@ it('generates Sui and EVM Counter projects from one config', async () => {
     expect(solidity).toContain('mapping(address => Resource_value)');
     expect(solidity).toContain('uint32 field_value');
     expect(solidity).toContain('store_value[msg.sender]');
-    expect((await readdir(root)).sort()).toEqual(['counter.lock.json', 'dubhe.config.ts', 'evm', 'src']);
+    expect((await readdir(root)).sort()).toEqual([
+      'counter.lock.json',
+      'dubhe.config.ts',
+      'evm',
+      'src'
+    ]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
