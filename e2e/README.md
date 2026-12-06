@@ -36,6 +36,35 @@ DUBHE_MULTICHAIN_E2E=1 pnpm --filter dubhe-e2e-test test:integration tests/integ
 
 In PowerShell, set `$env:DUBHE_MULTICHAIN_E2E = '1'` before running the `pnpm` command. Defaults are Sui RPC port `9000`, Sui faucet port `9123`, and Anvil port `8545`. Use `DUBHE_SUI_RPC`, `DUBHE_SUI_FAUCET`, and `DUBHE_EVM_RPC` to override them. `DUBHE_SUI_FRAMEWORK_DIR` can point at a local copy of the pinned Sui framework package for an offline dependency build.
 
+## Polkadot Hub and Anvil Counter
+
+Polkadot Hub uses the existing `evm` deployment entry, SDK, and event source.
+The Paseo Hub network uses EVM chain ID `420420417` and the
+[published Ethereum JSON-RPC endpoint](https://developers.polkadot.com/apps/reference/networks/#ethereum-json-rpc).
+Use the Hub's native `finalized` block tag with `createEvmSource` and start
+at the block recorded in the deployment manifest.
+
+Start a disposable Anvil node. Fund a disposable Paseo account with test
+PAS and set `DUBHE_POLKADOT_KEY_FILE` to a local file containing that
+account's hexadecimal EVM private key.
+
+```sh
+DUBHE_POLKADOT_E2E=1 DUBHE_POLKADOT_KEY_FILE=/path/to/test-key \
+pnpm --filter dubhe-e2e-test test:integration tests/integration/polkadot-hub-counter.test.ts
+```
+
+You can also set `DUBHE_POLKADOT_RPC` and `DUBHE_POLKADOT_CHAIN_ID` for a
+[local Revive development node](https://developers.polkadot.com/smart-contracts/dev-environments/local-dev-node/).
+With no key file, the fixture uses the prefunded account exposed by the
+local adapter's dev mode.
+
+The fixture compiles one `u64` Counter and deploys the same bytecode to
+both networks. It writes twice on the Hub while the index is closed,
+reopens SQLite, and checks that each finalized event is applied once, that
+the value above JavaScript's safe integer range is preserved, and that the
+Anvil record and cursor remain independent. The test uses an Anvil-only
+balance and impersonation override for the local account.
+
 ## Add Solana to the Counter regression
 
 The same `e2e/counter.config.ts` generates Solana account and event bindings with `dubhe generate --target solana --config-path e2e/counter.config.ts`. The generated Rust crate lives in `e2e/solana/counter`. Its Counter instruction uses the generated bindings to store a record in a program-derived account and emit the new value. Solana supports unkeyed user and global resources with unsigned integer, boolean and address fields.
