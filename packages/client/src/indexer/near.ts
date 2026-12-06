@@ -67,6 +67,7 @@ export function createNearSource(config: {
   resources: Resources;
   readBlock: (height: number) => Promise<NearDataBlock>;
   blocksPerPoll?: number;
+  concurrentReads?: number;
 }): EventSource {
   const deployment = normalizeDeployment({
     chain: 'near',
@@ -75,7 +76,16 @@ export function createNearSource(config: {
   });
   const schemas = new Map(resourceSchemas(config.resources).map((schema) => [schema.name, schema]));
   const limit = config.blocksPerPoll ?? 16;
-  if (!Number.isInteger(limit) || limit < 1 || limit > 128 || config.fromBlock < 0n) {
+  const concurrency = config.concurrentReads ?? 4;
+  if (
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 128 ||
+    !Number.isInteger(concurrency) ||
+    concurrency < 1 ||
+    concurrency > 16 ||
+    config.fromBlock < 0n
+  ) {
     throw new Error('Invalid NEAR index source configuration');
   }
 
@@ -196,7 +206,7 @@ export function createNearSource(config: {
         if (!pending.has(expected.height)) {
           const top = expected.height;
           pending = new Map(
-            Array.from({ length: Math.min(6, top - start + 1) }, (_, offset) => {
+            Array.from({ length: Math.min(concurrency, top - start + 1) }, (_, offset) => {
               const height = top - offset;
               const result = config.readBlock(height).then(
                 (data): ReadResult => ({ data }),

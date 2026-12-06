@@ -128,6 +128,24 @@ export async function prepareNear(root: string, temp: string, indexUrl: string) 
     url: testEndpoint(dataUrl, allowPublic),
     apiKey: config.DUBHE_NEAR_DATA_KEY
   });
+  let nextReceiptRequest = Date.now();
+  const fetchReceiptBlock = async (height: number) => {
+    for (let attempt = 0; ; attempt++) {
+      if (allowPublic && !config.DUBHE_NEAR_DATA_KEY) {
+        const now = Date.now();
+        const start = Math.max(now, nextReceiptRequest);
+        nextReceiptRequest = start + 1_200;
+        if (start > now) await new Promise((resolve) => setTimeout(resolve, start - now));
+      }
+      try {
+        return await readBlock(height);
+      } catch (error) {
+        if (attempt >= 8) throw error;
+        const delay = Math.min(15_000, 1_000 * 2 ** attempt);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
+  };
   const payer = JSON.parse(await readFile(payerFile, 'utf8')) as {
     accountId: string;
     privateKey: string;
@@ -217,17 +235,8 @@ export async function prepareNear(root: string, temp: string, indexUrl: string) 
         fromBlock: BigInt(entry.startHeight),
         resources,
         blocksPerPoll,
-        async readBlock(height) {
-          // A receipt service can trail the finalized node even when both report the same chain.
-          for (let retries = 0; ; retries++) {
-            try {
-              return await readBlock(height);
-            } catch (error) {
-              if (retries >= 12) throw error;
-              await new Promise((resolve) => setTimeout(resolve, 1_000));
-            }
-          }
-        }
+        concurrentReads: allowPublic && !config.DUBHE_NEAR_DATA_KEY ? 2 : 4,
+        readBlock: fetchReceiptBlock
       }),
     receiptHeight: async (receipt: NearOutcome): Promise<number> =>
       (await rpc.call<NearBlock>('block', { block_id: receipt.block_hash })).header.height

@@ -487,13 +487,19 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
       const suiQuery = { ...suiEntry, resource: 'value', owner: sui.address };
       const solanaQuery = solana &&
         solanaEntry && { ...solanaEntry, resource: 'value', owner: solana.owner };
-      const firstSui = await sui.increment();
-      await evmContract.write({ name: 'inc' });
-      const secondEvm = await evmContract.write({ name: 'inc' });
-
-      const [firstSolana, firstNear] = await Promise.all([
+      const [firstSui, secondEvm, firstSolana, nearWrites] = await Promise.all([
+        sui.increment(),
+        evmContract.write({ name: 'inc' }).then(() => evmContract.write({ name: 'inc' })),
         solanaProgram?.write('value', Uint8Array.of(0)),
-        nearContract?.write({ method: 'inc' })
+        nearContract &&
+          (async () => {
+            const first = await nearContract.write({ method: 'inc' });
+            const multiple = await nearContract.write({
+              method: 'inc_twice',
+              gas: 100_000_000_000_000n
+            });
+            return { first, multiple };
+          })()
       ]);
       async function catchUp(expected: string, solanaValue = '1') {
         const deadline = Date.now() + (solanaSource ? 75_000 : 15_000);
@@ -537,7 +543,8 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
       });
       expect(await evmContract.readResource('value', evm.address)).toEqual({ value: '2' });
 
-      if (near && nearEntry && nearSource && nearContract && nearQuery && firstNear) {
+      if (near && nearEntry && nearSource && nearContract && nearQuery && nearWrites) {
+        const { first: firstNear, multiple } = nearWrites;
         const { DatabaseSync } = createRequire(process.execPath)(
           'node:sqlite'
         ) as typeof import('node:sqlite');
@@ -576,16 +583,11 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
           value: { value: '1' },
           transaction: firstNear.transaction.hash
         });
-        expect(await nearContract.readResource('value', near.owner)).toEqual({ value: '1' });
         expect(
           await query.getRecord({ ...nearQuery, chainId: nearEntry.chainId + '-other' })
         ).toBeNull();
         expect(await query.getRecord({ ...nearQuery, address: 'other.' + near.owner })).toBeNull();
 
-        const multiple = await nearContract.write({
-          method: 'inc_twice',
-          gas: 100_000_000_000_000n
-        });
         const receipts = dubheReceipts(multiple, nearEntry.address);
         expect(new Set(receipts.map(({ id }) => id)).size).toBe(2);
         const heights: number[] = await Promise.all(
