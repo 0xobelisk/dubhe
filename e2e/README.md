@@ -110,6 +110,24 @@ deployment manifest and SQLite index. Each live value is compared with a
 chain-scoped SDK query over HTTP, and two writes are recovered once after each
 index restart.
 
+### TON public testnet
+
+Use a dedicated TON V4R2 testnet wallet with at least 0.25 testnet GRAM.
+Set `DUBHE_TON_TESTNET_MNEMONIC_FILE` to a file outside the repository
+containing its TON mnemonic, and optionally set `DUBHE_TON_CENTER_API_KEY`
+to a testnet TON Center key. Use [TON's testnet faucet instructions](https://docs.ton.org/onboarding/wallet-apps/get-coins)
+to fund the public wallet address.
+
+```sh
+DUBHE_TON_TESTNET_E2E=1 pnpm --filter dubhe-e2e-test test:integration tests/integration/ton-testnet-counter.test.ts
+```
+
+The fixture generates the same Counter, broadcasts locally signed wallet messages,
+follows each internal message to its finalized contract transaction, and reads one
+TON Center history row per request. It reopens the SQLite index after two offline
+writes and compares all persisted transaction hashes and LTs against the wallet's
+confirmed writes. It logs public transaction identifiers.
+
 ## Add Solana to the Counter regression
 
 The same `e2e/counter.config.ts` generates Solana account and event bindings with `dubhe generate --target solana --config-path e2e/counter.config.ts`. The generated Rust crate lives in `e2e/solana/counter`. Its Counter instruction uses the generated bindings to store a record in a program-derived account and emit the new value. Solana supports unkeyed user and global resources with unsigned integer, boolean and address fields.

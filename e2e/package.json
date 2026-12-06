@@ -39,6 +39,7 @@
     "@ton/crypto": "3.3.0",
     "@ton/sandbox": "0.45.0",
     "@ton/tolk-js": "1.5.0",
+    "@ton/ton": "16.3.0",
     "eslint": "^9.0.0",
     "prettier-plugin-move-js": "^0.0.5",
     "starknet": "10.8.0",

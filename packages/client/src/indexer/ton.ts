@@ -7,6 +7,8 @@ import { TON_RECORD } from '../ton';
 import type { EventSource, IndexedEvent } from './store';
 
 type TonMessage = {
+  hash?: string;
+  created_lt?: string | null;
   source?: string | null;
   destination?: string | null;
   bounced?: boolean;
