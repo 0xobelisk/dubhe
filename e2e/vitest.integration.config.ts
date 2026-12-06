@@ -7,6 +7,11 @@ export default defineConfig({
     // resolves transitive deps (debug, find-up, …) from each package's own
     // node_modules regardless of which directory the import originates from.
     alias: {
+      '@0xobelisk/client/deployment': path.resolve(
+        __dirname,
+        '../packages/client/src/deployment/index.ts'
+      ),
+      '@0xobelisk/client/solana': path.resolve(__dirname, '../packages/client/src/solana/index.ts'),
       '@0xobelisk/client/evm': path.resolve(__dirname, '../packages/client/src/evm/index.ts'),
       '@0xobelisk/client/indexer': path.resolve(
         __dirname,

@@ -21,6 +21,7 @@
     "@0xobelisk/sui-common": "link:../packages/sui-common",
     "@mysten/sui": "1.35.0",
     "@mysten/sui-v2": "npm:@mysten/sui@2.39.0",
+    "@solana/web3.js": "1.98.4",
     "chalk": "^4.1.2",
     "dotenv": "^16.4.5"
   },

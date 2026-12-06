@@ -15,7 +15,12 @@ export function createIndexServer(index: MultiChainIndex) {
     const address = url.searchParams.get('address');
     const resource = url.searchParams.get('resource');
     const owner = url.searchParams.get('owner') ?? undefined;
-    if ((chain !== 'sui' && chain !== 'evm') || !chainId || !address || !resource) {
+    if (
+      (chain !== 'sui' && chain !== 'evm' && chain !== 'solana') ||
+      !chainId ||
+      !address ||
+      !resource
+    ) {
       response.writeHead(400).end();
       return;
     }

@@ -1,10 +1,12 @@
-export type Chain = 'sui' | 'evm';
+import { base58 } from '@scure/base';
+
+export type Chain = 'sui' | 'evm' | 'solana';
 
 export interface Deployment {
   chain: Chain;
-  /** EVM chain ID in decimal, or the Sui genesis checkpoint digest. */
+  /** EVM chain ID in decimal, or the Sui/Solana genesis hash. */
   chainId: string;
-  /** EVM contract address or original Sui package ID. */
+  /** EVM contract address, original Sui package ID or Solana program ID. */
   address: string;
 }
 
@@ -31,6 +33,15 @@ export interface IndexedRecord {
 }
 
 export function normalizeAddress(chain: Chain, address: string): string {
+  if (chain === 'solana') {
+    try {
+      const bytes = base58.decode(address);
+      if (bytes.length === 32) return base58.encode(bytes);
+    } catch {
+      // All malformed Base58 keys use the same error.
+    }
+    throw new Error(`Invalid Solana address: ${address}`);
+  }
   const hex = address.toLowerCase().replace(/^0x/, '');
   const width = chain === 'evm' ? 40 : 64;
   if (!/^[0-9a-f]+$/.test(hex) || hex.length > width || (chain === 'evm' && hex.length !== width)) {
@@ -40,7 +51,7 @@ export function normalizeAddress(chain: Chain, address: string): string {
 }
 
 export function normalizeDeployment(deployment: Deployment): Deployment {
-  if (deployment.chain !== 'sui' && deployment.chain !== 'evm') {
+  if (deployment.chain !== 'sui' && deployment.chain !== 'evm' && deployment.chain !== 'solana') {
     throw new Error('Unsupported chain');
   }
   const validChainId =

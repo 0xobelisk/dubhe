@@ -2,7 +2,9 @@ import { defineConfig } from 'tsup';
 
 export default defineConfig({
   entry: {
+    'solana/index': 'src/solana/index.ts',
     'sui/index': 'src/sui/index.ts',
+    'deployment/index': 'src/deployment/index.ts',
     'evm/index': 'src/evm/index.ts',
     'indexer/index': 'src/indexer/index.ts'
   },

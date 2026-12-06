@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { decodeSuiPrivateKey } from '@mysten/sui/cryptography';
@@ -9,7 +9,17 @@ import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
 import { Transaction } from '@mysten/sui/transactions';
 import { requestSuiFromFaucetV2 } from '@mysten/sui/faucet';
 import { SuiGrpcClient } from '@mysten/sui-v2/grpc';
-import { codegen, codegenEvm } from '@0xobelisk/sui-common';
+import { codegen, codegenEvm, codegenSolana } from '@0xobelisk/sui-common';
+import { Connection, Keypair, LAMPORTS_PER_SOL } from '@solana/web3.js';
+import { createClient as createSolanaClient } from '@0xobelisk/client/solana';
+import {
+  assertDeploymentSchema,
+  createDeploymentManifest,
+  getDeployment,
+  type EvmDeployment,
+  type SolanaDeployment,
+  type SuiDeployment
+} from '@0xobelisk/client/deployment';
 import {
   createClient as createEvmClient,
   createEvmRpc,
@@ -20,6 +30,9 @@ import {
   createIndexClient,
   createIndexServer,
   createSuiSource,
+  createSolanaSource,
+  readDeploymentManifest,
+  writeDeploymentManifest,
   MultiChainIndex
 } from '@0xobelisk/client/indexer';
 import { expect, it } from 'vitest';
@@ -157,7 +170,8 @@ async function prepareSui(rootDir: string, rpc: string, faucet: string) {
   const frameworkId = publishedPackage(framework);
   const hubId = createdObject(framework, '::dapp_service::DappHub');
   await call(`${frameworkId}::genesis::run`, [hubId]);
-  const packageId = publishedPackage(await publish('counter'));
+  const published = await publish('counter');
+  const packageId = publishedPackage(published);
   const genesis = await call(`${packageId}::genesis::run`, [hubId, '0x6']);
   const dappId = createdObject(genesis, '::dapp_service::DappStorage');
   const init = await call(`${packageId}::user_storage_init::init_user_storage`, [hubId, dappId]);
@@ -166,14 +180,25 @@ async function prepareSui(rootDir: string, rpc: string, faucet: string) {
   return {
     address,
     increment: () => call(`${packageId}::counter_system::inc`, [userStorage]),
-    source: createSuiSource({
-      client: grpc,
+    deployment: {
+      chain: 'sui',
       chainId: info.chainId,
-      packageId,
+      address: packageId,
       frameworkPackageIds: [frameworkId],
-      fromCheckpoint: info.checkpointHeight,
-      resources
-    })
+      dappHubId: hubId,
+      dappStorageId: dappId,
+      startHeight: info.checkpointHeight.toString(),
+      transaction: published.digest
+    } satisfies SuiDeployment,
+    source: (entry: SuiDeployment) =>
+      createSuiSource({
+        client: grpc,
+        chainId: entry.chainId,
+        packageId: entry.address,
+        frameworkPackageIds: entry.frameworkPackageIds,
+        fromCheckpoint: BigInt(entry.startHeight),
+        resources
+      })
   };
 }
 
@@ -202,26 +227,181 @@ async function prepareEvm(rootDir: string, rpcUrl: string, indexUrl: string) {
   const result = await client.deploy(artifact.bytecode.object);
   return {
     address,
-    contract: client.contract(result.deployment.address),
-    source: createEvmSource({
-      rpc: evmRpc,
+    deployment: {
+      chain: 'evm',
       chainId,
       address: result.deployment.address,
-      fromBlock: result.block,
-      resources,
-      confirmations: 0n,
-      blocksPerPoll: 2n
-    })
+      startHeight: result.block.toString(),
+      transaction: result.transaction
+    } satisfies EvmDeployment,
+    contract: (entry: EvmDeployment) => client.contract(entry.address),
+    source: (entry: EvmDeployment) =>
+      createEvmSource({
+        rpc: evmRpc,
+        chainId: entry.chainId,
+        address: entry.address,
+        fromBlock: BigInt(entry.startHeight),
+        resources,
+        confirmations: 0n,
+        blocksPerPoll: 2n
+      })
   };
 }
 
+async function prepareSolana(rootDir: string, rpc: string, indexUrl: string) {
+  const project = path.join(rootDir, 'solana', dubheConfig.name);
+  const artifactDir = path.join(project, 'target', 'deploy');
+  const artifact = path.join(artifactDir, dubheConfig.name + '.so');
+  const buildBinary = process.env.DUBHE_SOLANA_BUILD_BIN;
+  const platformTools = process.env.DUBHE_SOLANA_PLATFORM_TOOLS;
+  const buildOptions = { cwd: project, timeout: 480_000, maxBuffer: 8 * 1024 * 1024 };
+  if (platformTools) {
+    const rust = path.join(platformTools, 'rust', 'bin');
+    const executable = (name: string) =>
+      path.join(rust, name + (process.platform === 'win32' ? '.exe' : ''));
+    const targetDir = path.join(project, 'target');
+    await run(
+      executable('cargo'),
+      [
+        'build',
+        '--target',
+        'sbf-solana-solana',
+        '--release',
+        '--locked',
+        '--target-dir',
+        targetDir
+      ],
+      { ...buildOptions, env: { ...process.env, RUSTC: executable('rustc') } }
+    );
+    await mkdir(artifactDir, { recursive: true });
+    await cp(
+      path.join(targetDir, 'sbf-solana-solana', 'release', dubheConfig.name + '.so'),
+      artifact
+    );
+  } else
+    await run(
+      buildBinary ?? 'cargo',
+      [
+        ...(buildBinary ? [] : ['build-sbf']),
+        '--manifest-path',
+        path.join(project, 'Cargo.toml'),
+        '--sbf-out-dir',
+        artifactDir,
+        ...(process.env.DUBHE_SOLANA_TOOLS_VERSION
+          ? ['--tools-version', process.env.DUBHE_SOLANA_TOOLS_VERSION]
+          : []),
+        '--',
+        '--locked'
+      ],
+      buildOptions
+    );
+
+  const connection = new Connection(rpc, 'confirmed');
+  const fundedKeypair = process.env.DUBHE_SOLANA_FUNDED_KEYPAIR;
+  const deployer = fundedKeypair
+    ? Keypair.fromSecretKey(Uint8Array.from(JSON.parse(await readFile(fundedKeypair, 'utf8'))))
+    : Keypair.generate();
+  const program = Keypair.generate();
+  const authorityFile = path.join(rootDir, 'solana-deployer.json');
+  const programFile = path.join(rootDir, 'solana-program.json');
+  await Promise.all([
+    writeFile(authorityFile, JSON.stringify([...deployer.secretKey]), { mode: 0o600 }),
+    writeFile(programFile, JSON.stringify([...program.secretKey]), { mode: 0o600 })
+  ]);
+  if (fundedKeypair) {
+    if ((await connection.getBalance(deployer.publicKey)) < 5 * LAMPORTS_PER_SOL) {
+      throw new Error('The Solana fixture payer needs at least 5 local SOL');
+    }
+  } else {
+    const latest = await connection.getLatestBlockhash('confirmed');
+    const airdrop = await connection.requestAirdrop(deployer.publicKey, 5 * LAMPORTS_PER_SOL);
+    const funds = await connection.confirmTransaction(
+      { ...latest, signature: airdrop },
+      'confirmed'
+    );
+    if (funds.value.err) throw new Error('Solana local faucet did not fund the deployer');
+  }
+
+  const { stdout } = await run(
+    process.env.DUBHE_SOLANA_BIN ?? 'solana',
+    [
+      '--url',
+      rpc,
+      '--keypair',
+      authorityFile,
+      '--output',
+      'json',
+      'program',
+      'deploy',
+      '--program-id',
+      programFile,
+      artifact
+    ],
+    { timeout: 120_000 }
+  );
+  const receipt = JSON.parse(stdout) as { programId: string; signature?: string };
+  const address = program.publicKey.toBase58();
+  if (receipt.programId !== address)
+    throw new Error('Solana deployment returned the wrong program ID');
+  const [publication] = await connection.getSignaturesForAddress(
+    program.publicKey,
+    { limit: 1 },
+    'confirmed'
+  );
+  const signature = receipt.signature ?? publication?.signature;
+  if (!signature) throw new Error('Solana deployment did not return a transaction');
+  const status = await connection.getSignatureStatus(signature, { searchTransactionHistory: true });
+  if (!status.value || status.value.err)
+    throw new Error('Solana deployment transaction was not accepted');
+
+  const chainId = await connection.getGenesisHash();
+  const client = createSolanaClient({
+    chainId,
+    connection,
+    resources,
+    indexUrl,
+    signer: {
+      publicKey: deployer.publicKey,
+      sendTransaction: (transaction) => {
+        transaction.sign(deployer);
+        return connection.sendRawTransaction(transaction.serialize());
+      }
+    }
+  });
+  return {
+    owner: deployer.publicKey.toBase58(),
+    deployment: {
+      chain: 'solana',
+      chainId,
+      address,
+      startHeight: String(status.value.slot),
+      transaction: signature
+    } satisfies SolanaDeployment,
+    program: (entry: SolanaDeployment) => client.program(entry.address),
+    source: (entry: SolanaDeployment) =>
+      createSolanaSource({
+        connection,
+        chainId: entry.chainId,
+        programId: entry.address,
+        fromSlot: BigInt(entry.startHeight),
+        resources
+      })
+  };
+}
+
+const includeSolana = process.env.DUBHE_SOLANA_E2E === '1';
+
 it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
-  'deploys, writes, indexes and isolates one Counter schema on Sui and EVM',
+  'deploys, writes, indexes and isolates one Counter schema on Sui and EVM' +
+    (includeSolana ? ' and Solana' : ''),
   async () => {
     const temp = await mkdtemp(path.join(tmpdir(), 'dubhe-multi-chain-'));
     const suiRpc = localEndpoint(process.env.DUBHE_SUI_RPC ?? 'http://127.0.0.1:9000');
     const faucet = localEndpoint(process.env.DUBHE_SUI_FAUCET ?? 'http://127.0.0.1:9123');
     const evmRpc = localEndpoint(process.env.DUBHE_EVM_RPC ?? 'http://127.0.0.1:8545');
+    const solanaRpc = includeSolana
+      ? localEndpoint(process.env.DUBHE_SOLANA_RPC ?? 'http://127.0.0.1:8899')
+      : undefined;
     const database = path.join(temp, 'index.sqlite');
     let index = new MultiChainIndex(database);
     const server = createIndexServer(index);
@@ -249,30 +429,85 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
       await codegen(temp, dubheConfig, 'localnet');
       await codegenEvm(temp, dubheConfig);
 
-      const [suiResult, evmResult] = await Promise.allSettled([
+      if (solanaRpc) {
+        await cp(
+          path.join(root, 'solana/counter/src/lib.rs'),
+          path.join(temp, 'solana/counter/src/lib.rs')
+        );
+        await codegenSolana(temp, dubheConfig);
+        await cp(
+          path.join(root, 'solana/counter/Cargo.lock'),
+          path.join(temp, 'solana/counter/Cargo.lock')
+        );
+      }
+      const [suiResult, evmResult, solanaResult] = await Promise.allSettled([
         prepareSui(temp, suiRpc, faucet),
-        prepareEvm(temp, evmRpc, indexUrl)
+        prepareEvm(temp, evmRpc, indexUrl),
+        solanaRpc ? prepareSolana(temp, solanaRpc, indexUrl) : Promise.resolve(undefined)
       ]);
       if (suiResult.status === 'rejected') throw suiResult.reason;
       if (evmResult.status === 'rejected') throw evmResult.reason;
+      if (solanaResult.status === 'rejected') throw solanaResult.reason;
       const sui = suiResult.value;
       const evm = evmResult.value;
-      const suiQuery = { ...sui.source.deployment, resource: 'value', owner: sui.address };
-      const firstSui = await sui.increment();
-      await evm.contract.write({ name: 'inc' });
-      const secondEvm = await evm.contract.write({ name: 'inc' });
+      const solana = solanaResult.value;
 
-      async function catchUp(expected: string) {
-        for (let attempt = 0; attempt < 60; attempt++) {
-          await Promise.all([index.sync(sui.source), index.sync(evm.source)]);
+      const manifestFile = path.join(temp, 'dubhe.deployments.json');
+      await writeDeploymentManifest(
+        manifestFile,
+        createDeploymentManifest(dubheConfig.name, resources, [
+          sui.deployment,
+          evm.deployment,
+          ...(solana ? [solana.deployment] : [])
+        ])
+      );
+      const manifest = await readDeploymentManifest(manifestFile);
+      assertDeploymentSchema(manifest, dubheConfig.name, resources);
+      const suiEntry = getDeployment(manifest, 'sui', sui.deployment.chainId);
+      const evmEntry = getDeployment(manifest, 'evm', evm.deployment.chainId);
+      const suiSource = sui.source(suiEntry);
+      const evmSource = evm.source(evmEntry);
+      const evmContract = evm.contract(evmEntry);
+      const solanaEntry = solana && getDeployment(manifest, 'solana', solana.deployment.chainId);
+      const solanaSource = solana && solanaEntry && solana.source(solanaEntry);
+      const solanaProgram = solana && solanaEntry && solana.program(solanaEntry);
+      const suiQuery = { ...suiEntry, resource: 'value', owner: sui.address };
+      const solanaQuery = solana &&
+        solanaEntry && { ...solanaEntry, resource: 'value', owner: solana.owner };
+      const firstSui = await sui.increment();
+      await evmContract.write({ name: 'inc' });
+      const secondEvm = await evmContract.write({ name: 'inc' });
+
+      const firstSolana = await solanaProgram?.write('value', Uint8Array.of(0));
+      async function catchUp(expected: string, solanaValue = '1') {
+        const deadline = Date.now() + (solanaSource ? 75_000 : 15_000);
+        let observed: Record<string, string | boolean | undefined>;
+        do {
+          await Promise.all([
+            index.sync(suiSource),
+            index.sync(evmSource),
+            ...(solanaSource ? [index.sync(solanaSource)] : [])
+          ]);
+          const [suiRecord, evmRecord, solanaRecord] = await Promise.all([
+            query.getRecord(suiQuery),
+            evmContract.query('value', evm.address),
+            solanaQuery ? query.getRecord(solanaQuery) : undefined
+          ]);
+          observed = {
+            sui: suiRecord?.value.value,
+            evm: evmRecord?.value.value,
+            ...(solanaQuery && { solana: solanaRecord?.value.value })
+          };
           if (
-            (await query.getRecord(suiQuery))?.value.value === expected &&
-            (await evm.contract.query('value', evm.address))?.value.value === '2'
-          )
+            observed.sui === expected &&
+            observed.evm === '2' &&
+            (!solanaQuery || observed.solana === solanaValue)
+          ) {
             return;
+          }
           await sleep(200);
-        }
-        throw new Error('The indexed Counter values did not catch up');
+        } while (Date.now() < deadline);
+        throw new Error('The indexed Counter values did not catch up: ' + JSON.stringify(observed));
       }
 
       await catchUp('1');
@@ -280,11 +515,11 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
         value: { value: '1' },
         transaction: firstSui.digest
       });
-      expect(await evm.contract.query('value', evm.address)).toMatchObject({
+      expect(await evmContract.query('value', evm.address)).toMatchObject({
         value: { value: '2' },
         transaction: secondEvm.transactionHash
       });
-      expect(await evm.contract.readResource('value', evm.address)).toEqual({ value: '2' });
+      expect(await evmContract.readResource('value', evm.address)).toEqual({ value: '2' });
 
       await sui.increment();
       const thirdSui = await sui.increment();
@@ -293,27 +528,57 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
         value: { value: '3' },
         transaction: thirdSui.digest
       });
-      expect(await evm.contract.query('value', evm.address)).toMatchObject({
+      expect(await evmContract.query('value', evm.address)).toMatchObject({
         value: { value: '2' }
       });
       expect(
         await query.getRecord({
-          ...evm.source.deployment,
-          chainId: (BigInt(evm.source.deployment.chainId) + 1n).toString(),
+          ...evmEntry,
+          chainId: (BigInt(evmEntry.chainId) + 1n).toString(),
           resource: 'value',
           owner: evm.address
         })
       ).toBeNull();
       expect(await query.getRecord({ ...suiQuery, address: '0xff' })).toBeNull();
 
+      if (solana && solanaProgram && solanaQuery) {
+        expect(await query.getRecord(solanaQuery)).toMatchObject({
+          value: { value: '1' },
+          transaction: firstSolana?.transaction
+        });
+        const secondSolana = await solanaProgram.write('value', Uint8Array.of(0));
+        await catchUp('3', '2');
+        expect(await solanaProgram.readResource('value', solana.owner)).toEqual({ value: '2' });
+        expect(await query.getRecord(solanaQuery)).toMatchObject({
+          value: { value: '2' },
+          transaction: secondSolana.transaction
+        });
+        expect((await query.getRecord(suiQuery))?.value.value).toBe('3');
+        expect((await evmContract.query('value', evm.address))?.value.value).toBe('2');
+        expect(
+          await query.getRecord({
+            ...solanaQuery,
+            chainId: Keypair.generate().publicKey.toBase58()
+          })
+        ).toBeNull();
+        expect(
+          await query.getRecord({
+            ...solanaQuery,
+            address: Keypair.generate().publicKey.toBase58()
+          })
+        ).toBeNull();
+      }
       index.close();
       index = new MultiChainIndex(database);
-      expect((await index.sync(sui.source)).indexed).toBe(0);
-      expect((await index.sync(evm.source)).indexed).toBe(0);
+      if (solanaSource && solanaQuery) {
+        expect((await index.sync(solanaSource)).indexed).toBe(0);
+        expect(index.getRecord(solanaQuery)?.value.value).toBe('2');
+      }
+      expect((await index.sync(suiSource)).indexed).toBe(0);
+      expect((await index.sync(evmSource)).indexed).toBe(0);
       expect(index.getRecord(suiQuery)?.value.value).toBe('3');
       expect(
-        index.getRecord({ ...evm.source.deployment, resource: 'value', owner: evm.address })?.value
-          .value
+        index.getRecord({ ...evmEntry, resource: 'value', owner: evm.address })?.value.value
       ).toBe('2');
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -321,5 +586,5 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
       await rm(temp, { recursive: true, force: true });
     }
   },
-  240_000
+  includeSolana ? 660_000 : 240_000
 );

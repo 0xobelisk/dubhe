@@ -10,3 +10,5 @@ export type {
   Resources,
   ScalarValue
 } from '../indexed/types';
+export { readDeploymentManifest, writeDeploymentManifest } from './manifest';
+export { createSolanaSource } from './solana';

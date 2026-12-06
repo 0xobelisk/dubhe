@@ -18,6 +18,11 @@
   "license": "Apache-2.0",
   "author": "team@obelisk.build",
   "exports": {
+    "./deployment": {
+      "types": "./dist/deployment/index.d.ts",
+      "import": "./dist/deployment/index.mjs",
+      "require": "./dist/deployment/index.js"
+    },
     "./evm": {
       "types": "./dist/evm/index.d.ts",
       "import": "./dist/evm/index.mjs",
@@ -27,6 +32,11 @@
       "types": "./dist/indexer/index.d.ts",
       "import": "./dist/indexer/index.mjs",
       "require": "./dist/indexer/index.js"
+    },
+    "./solana": {
+      "types": "./dist/solana/index.d.ts",
+      "import": "./dist/solana/index.mjs",
+      "require": "./dist/solana/index.js"
     },
     "./sui": {
       "source": "./src/sui/index.ts",
@@ -70,6 +80,9 @@
     "@0xobelisk/sui-client": "workspace:*",
     "@mysten/sui-v2": "npm:@mysten/sui@2.39.0",
     "@noble/hashes": "^1.4.0",
+    "@scure/base": "1.2.6",
+    "@solana/web3.js": "1.98.4",
+    "buffer": "6.0.3",
     "dotenv": "^17.2.3"
   },
   "devDependencies": {

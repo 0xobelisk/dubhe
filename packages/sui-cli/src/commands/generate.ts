@@ -1,12 +1,12 @@
 import type { CommandModule } from 'yargs';
-import { codegen, codegenEvm, generateFromConfig } from '@0xobelisk/sui-common';
+import { codegen, codegenEvm, codegenSolana, generateFromConfig } from '@0xobelisk/sui-common';
 import chalk from 'chalk';
 import { handlerExit } from './shell';
 import { getDefaultNetwork } from '../utils';
 
 type Options = {
   'config-path'?: string;
-  target?: 'sui' | 'evm';
+  target?: 'sui' | 'evm' | 'solana';
   network?: 'mainnet' | 'testnet' | 'devnet' | 'localnet' | 'default';
   mode?: 'user_pays' | 'dapp_subsidizes';
 };
@@ -21,7 +21,7 @@ const commandModule: CommandModule<Options, Options> = {
   builder: {
     target: {
       type: 'string',
-      choices: ['sui', 'evm'] as const,
+      choices: ['sui', 'evm', 'solana'] as const,
       default: 'sui',
       desc: 'Chain target'
     },
@@ -47,9 +47,13 @@ const commandModule: CommandModule<Options, Options> = {
   async handler({ 'config-path': configPath, target, network, mode }) {
     try {
       if (!configPath) throw new Error('Config path is required');
-      if (target === 'evm') {
-        await generateFromConfig(configPath, codegenEvm);
-        console.log(chalk.green('EVM contract code generated.'));
+      if (target === 'evm' || target === 'solana') {
+        await generateFromConfig(configPath, target === 'evm' ? codegenEvm : codegenSolana);
+        console.log(
+          chalk.green(
+            target === 'evm' ? 'EVM contract code generated.' : 'Solana program code generated.'
+          )
+        );
         handlerExit();
         return;
       }
