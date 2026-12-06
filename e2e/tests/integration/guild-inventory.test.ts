@@ -435,14 +435,15 @@ it.runIf(includeSuiEvm || includeAptos || includeSolana || includeNear || includ
       };
       const sync = async (fixture: Fixture, expected: number, source = fixture.source) => {
         let count = 0;
-        for (let attempt = 0; attempt < 180; attempt++) {
+        const deadline = Date.now() + 180_000;
+        while (Date.now() < deadline) {
           const result = await index!.sync(source);
           count += result.indexed;
           if (count >= expected) {
             expect(count).toBe(expected);
             return;
           }
-          await sleep(200);
+          if (!result.progressed) await sleep(200);
         }
         throw new Error(`${fixture.deployment.chain} indexed ${count}/${expected} events`);
       };
@@ -591,12 +592,15 @@ it.runIf(includeSuiEvm || includeAptos || includeSolana || includeNear || includ
             return page;
           }
         };
-        for (let page = 0; page < 80 && !reachedTransfer; page++) {
+        const deadline = Date.now() + 180_000;
+        while (!reachedTransfer && Date.now() < deadline) {
           const result = await index.sync(replay);
           expect(result.indexed).toBe(0);
           if (!result.progressed) break;
         }
-        expect(reachedTransfer).toBe(true);
+        expect(reachedTransfer, f.deployment.chain + ' replay did not reach the transfer').toBe(
+          true
+        );
         await assertRecord(f, f.owner, first, null);
         await assertRecord(f, f.recipient, first, repaired(i));
         await assertRecord(f, f.owner, other, shield);
