@@ -113,7 +113,7 @@ describe('defineConfig', () => {
     };
 
     expect(() => defineConfig(config)).toThrow(
-      'Duplicate module names found across resources/objects/scenes: player'
+      'Duplicate module names found across resources/objects/permits/scenes: player'
     );
   });
 
@@ -130,7 +130,7 @@ describe('defineConfig', () => {
     };
 
     expect(() => defineConfig(config)).toThrow(
-      'Duplicate module names found across resources/objects/scenes: arena'
+      'Duplicate module names found across resources/objects/permits/scenes: arena'
     );
   });
 
