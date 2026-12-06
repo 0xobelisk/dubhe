@@ -1,6 +1,6 @@
 export type ComponentType = 'Onchain' | 'Offchain';
 
-export type MoveType =
+export type SchemaType =
   | 'address'
   | 'bool'
   | 'u8'
@@ -19,10 +19,12 @@ export type MoveType =
   | 'vector<u256>'
   | string;
 
+export type MoveType = SchemaType;
+
 export type Component = {
   offchain?: boolean;
   global?: boolean;
-  fields: Record<string, MoveType>;
+  fields: Record<string, SchemaType>;
   keys?: string[];
   // Storage extension annotations
   reactive?: boolean; // generate _reactive cross-user write variants
@@ -33,7 +35,7 @@ export type Component = {
 
 /** Config for a DApp-owned named shared object (e.g. guild, boss). */
 export type ObjectConfig = {
-  fields: Record<string, MoveType>;
+  fields: Record<string, SchemaType>;
   /** Resources (from the `resources` section) this object accepts for transfers. */
   accepts?: string[];
   /** Other objects/scenes whose data can be transferred into this object. */
@@ -51,7 +53,7 @@ export type SceneAuthorization = { kind: 'permit'; permit: string } | { kind: 's
 
 /** Config for a SceneStorage object (pure data storage, symmetric to ObjectConfig). */
 export type SceneConfig = {
-  fields: Record<string, MoveType>;
+  fields: Record<string, SchemaType>;
   /** Resources this scene accepts for transfers. */
   accepts?: string[];
   /** Other objects/scenes whose data can be transferred into this scene. */
@@ -70,7 +72,7 @@ export type DubheConfig = {
   name: string;
   description: string;
   enums?: Record<string, string[]>;
-  resources?: Record<string, Component | MoveType>;
+  resources?: Record<string, Component | SchemaType>;
   objects?: Record<string, ObjectConfig>;
   permits?: Record<string, PermitConfig>;
   scenes?: Record<string, SceneConfig>;
@@ -78,7 +80,7 @@ export type DubheConfig = {
 };
 
 export type DubheMetadata = {
-  resources: Record<string, Component | MoveType>;
+  resources: Record<string, Component | SchemaType>;
   enums: Record<string, string[]>;
 };
 
