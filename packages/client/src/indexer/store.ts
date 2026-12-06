@@ -1,0 +1,188 @@
+import { createRequire } from 'node:module';
+import type * as SQLite from 'node:sqlite';
+import {
+  normalizeAddress,
+  normalizeDeployment,
+  type Deployment,
+  type IndexedRecord,
+  type RecordQuery,
+  type RecordValue
+} from '../indexed/types';
+
+export interface IndexedEvent {
+  transaction: string;
+  index: number;
+  height: bigint;
+  resource: string;
+  owner?: string;
+  change:
+    | { kind: 'set'; value: RecordValue }
+    | { kind: 'delete' }
+    | { kind: 'field'; name: string; value?: RecordValue[string] };
+}
+
+export interface EventSource {
+  deployment: Deployment;
+  start: bigint;
+  poll(cursor: bigint): Promise<{ next: bigint; events: IndexedEvent[] }>;
+}
+
+function deploymentKey(deployment: Deployment) {
+  const scope = normalizeDeployment(deployment);
+  return [scope.chain, scope.chainId, scope.address] as const;
+}
+
+function recordKey(query: RecordQuery) {
+  if (!/^[A-Za-z_][A-Za-z_0-9]*$/.test(query.resource)) throw new Error('Invalid resource name');
+  return [
+    ...deploymentKey(query),
+    query.resource,
+    query.owner === undefined ? '' : normalizeAddress(query.chain, query.owner)
+  ] as const;
+}
+
+export class MultiChainIndex {
+  private readonly db: SQLite.DatabaseSync;
+
+  constructor(filename: string) {
+    const { DatabaseSync } = createRequire(process.execPath)('node:sqlite') as typeof SQLite;
+    this.db = new DatabaseSync(filename);
+    this.db.exec(`
+      PRAGMA busy_timeout = 5000;
+      CREATE TABLE IF NOT EXISTS cursors (
+        chain TEXT, chain_id TEXT, deployment TEXT, next_height TEXT NOT NULL,
+        PRIMARY KEY (chain, chain_id, deployment)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS events (
+        chain TEXT, chain_id TEXT, deployment TEXT, transaction_id TEXT, event_index INTEGER,
+        height TEXT NOT NULL, resource TEXT NOT NULL, owner TEXT NOT NULL, change_json TEXT NOT NULL,
+        PRIMARY KEY (chain, chain_id, deployment, transaction_id, event_index)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS records (
+        chain TEXT, chain_id TEXT, deployment TEXT, resource TEXT, owner TEXT,
+        value_json TEXT NOT NULL, transaction_id TEXT NOT NULL, height TEXT NOT NULL,
+        PRIMARY KEY (chain, chain_id, deployment, resource, owner)
+      ) STRICT;
+    `);
+  }
+
+  close() {
+    this.db.close();
+  }
+
+  getRecord(query: RecordQuery): IndexedRecord | null {
+    const row = this.db
+      .prepare(
+        `
+      SELECT value_json, transaction_id, height FROM records
+      WHERE chain = ? AND chain_id = ? AND deployment = ? AND resource = ? AND owner = ?
+    `
+      )
+      .get(...recordKey(query)) as
+      | { value_json: string; transaction_id: string; height: string }
+      | undefined;
+    return row
+      ? { value: JSON.parse(row.value_json), transaction: row.transaction_id, height: row.height }
+      : null;
+  }
+
+  private cursor(source: EventSource): bigint {
+    const row = this.db
+      .prepare(
+        `
+      SELECT next_height FROM cursors WHERE chain = ? AND chain_id = ? AND deployment = ?
+    `
+      )
+      .get(...deploymentKey(source.deployment)) as { next_height: string } | undefined;
+    return row ? BigInt(row.next_height) : source.start;
+  }
+
+  /** Read and commit one bounded page. A competing writer may commit this page first. */
+  async sync(source: EventSource): Promise<{ indexed: number; progressed: boolean }> {
+    const start = this.cursor(source);
+    const { next, events } = await source.poll(start);
+    if (next < start || events.some(({ height }) => height < start || height >= next)) {
+      throw new Error('Event source returned an invalid cursor or event height');
+    }
+    if (next === start) return { indexed: 0, progressed: false };
+
+    let indexed = 0;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (this.cursor(source) !== start) {
+        this.db.exec('ROLLBACK');
+        return { indexed: 0, progressed: true };
+      }
+      for (const event of events) indexed += this.apply(source.deployment, event);
+      this.db
+        .prepare(
+          `
+        INSERT INTO cursors VALUES (?, ?, ?, ?)
+        ON CONFLICT (chain, chain_id, deployment) DO UPDATE SET next_height = excluded.next_height
+      `
+        )
+        .run(...deploymentKey(source.deployment), next.toString());
+      this.db.exec('COMMIT');
+      return { indexed, progressed: true };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private apply(deployment: Deployment, event: IndexedEvent): number {
+    const query = { ...deployment, resource: event.resource, owner: event.owner };
+    const key = recordKey(query);
+    const inserted = this.db
+      .prepare(
+        `
+      INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (chain, chain_id, deployment, transaction_id, event_index) DO NOTHING
+    `
+      )
+      .run(
+        ...deploymentKey(deployment),
+        event.transaction,
+        event.index,
+        event.height.toString(),
+        event.resource,
+        key[4],
+        JSON.stringify(event.change)
+      );
+    if (inserted.changes === 0) return 0;
+
+    if (event.change.kind === 'delete') {
+      this.db
+        .prepare(
+          `
+        DELETE FROM records
+        WHERE chain = ? AND chain_id = ? AND deployment = ? AND resource = ? AND owner = ?
+      `
+        )
+        .run(...key);
+      return 1;
+    }
+
+    const value =
+      event.change.kind === 'set' ? event.change.value : { ...this.getRecord(query)?.value };
+    if (event.change.kind === 'field') {
+      if (event.change.value === undefined) delete value[event.change.name];
+      else
+        Object.defineProperty(value, event.change.name, {
+          value: event.change.value,
+          enumerable: true,
+          configurable: true
+        });
+    }
+    this.db
+      .prepare(
+        `
+      INSERT INTO records VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (chain, chain_id, deployment, resource, owner) DO UPDATE SET
+        value_json = excluded.value_json, transaction_id = excluded.transaction_id, height = excluded.height
+    `
+      )
+      .run(...key, JSON.stringify(value), event.transaction, event.height.toString());
+    return 1;
+  }
+}

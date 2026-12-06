@@ -19,3 +19,19 @@ forge create --root e2e/evm/counter src/Counter.sol:Counter \
 ```
 
 The EVM generator supports unkeyed user and global resources with unsigned integer, boolean or address fields. Generation rejects other config features before writing Solidity.
+
+## Sui + EVM Counter with one index
+
+The EVM SDK is available at `@0xobelisk/client/evm`. It deploys compiled EVM bytecode, sends calls through an injected signer, and reads the supported generated resources. Set `indexUrl` to the indexer's `/record` endpoint to query the same records through the index. The Sui SDK exposes `createIndexClient` for the same endpoint.
+
+`@0xobelisk/client/indexer` runs on Node 22.13+ and stores events, materialized records, and cursors in SQLite. Construct a `MultiChainIndex`, register your deployment using `createSuiSource` or `createEvmSource`, call `index.sync(source)` periodically to fetch one bounded page per source, and serve reads using `createIndexServer(index)`. Start each source at its deployment checkpoint or block. Queries specify the chain, chain ID, deployment address, resource and, for user resources, owner. Integer fields are returned as decimal strings on both chains.
+
+The indexer supports unkeyed user and global resources with the scalar types supported by the EVM generator. Sui ingestion uses gRPC checkpoints and the configured framework packages. EVM ingestion uses finalized blocks by default and the deployment's event logs. Confirmation-based polling is also available for networks without a finalized block tag. The existing GraphQL and gRPC Sui services remain separate entry points.
+
+To run the dual-chain regression, start a local `sui start --force-regenesis --with-faucet` and a local `anvil` in separate terminals. With Sui CLI and Foundry on PATH, run from the repository root:
+
+```sh
+DUBHE_MULTICHAIN_E2E=1 pnpm --filter dubhe-e2e-test test:integration tests/integration/multi-chain-counter.test.ts
+```
+
+In PowerShell, set `$env:DUBHE_MULTICHAIN_E2E = '1'` before running the `pnpm` command. Defaults are Sui RPC port `9000`, Sui faucet port `9123`, and Anvil port `8545`. Use `DUBHE_SUI_RPC`, `DUBHE_SUI_FAUCET`, and `DUBHE_EVM_RPC` to override them. `DUBHE_SUI_FRAMEWORK_DIR` can point at a local copy of the pinned Sui framework package for an offline dependency build.

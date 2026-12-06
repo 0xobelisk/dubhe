@@ -83,6 +83,9 @@ importers:
 
   e2e:
     dependencies:
+      '@0xobelisk/client':
+        specifier: link:../packages/client
+        version: link:../packages/client
       '@0xobelisk/sui-cli':
         specifier: link:../packages/sui-cli
         version: link:../packages/sui-cli
@@ -95,6 +98,9 @@ importers:
       '@mysten/sui':
         specifier: 1.35.0
         version: 1.35.0(typescript@5.9.2)
+      '@mysten/sui-v2':
+        specifier: npm:@mysten/sui@2.39.0
+        version: '@mysten/sui@2.39.0(typescript@5.9.2)'
       chalk:
         specifier: ^4.1.2
         version: 4.1.2
@@ -476,13 +482,19 @@ importers:
       '@0xobelisk/sui-client':
         specifier: workspace:*
         version: link:../sui-client
+      '@mysten/sui-v2':
+        specifier: npm:@mysten/sui@2.39.0
+        version: '@mysten/sui@2.39.0(typescript@5.9.2)'
+      '@noble/hashes':
+        specifier: ^1.4.0
+        version: 1.8.0
       dotenv:
         specifier: ^17.2.3
         version: 17.2.3
     devDependencies:
       '@types/node':
-        specifier: ^20.8.7
-        version: 20.19.13
+        specifier: ^22.16.0
+        version: 22.18.1
       '@typescript-eslint/eslint-plugin':
         specifier: ^6.8.0
         version: 6.21.0(@typescript-eslint/parser@6.21.0(eslint@9.37.0(jiti@1.21.7))(typescript@5.9.2))(eslint@9.37.0(jiti@1.21.7))(typescript@5.9.2)

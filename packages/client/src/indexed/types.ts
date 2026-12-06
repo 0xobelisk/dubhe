@@ -1,0 +1,79 @@
+export type Chain = 'sui' | 'evm';
+
+export interface Deployment {
+  chain: Chain;
+  /** EVM chain ID in decimal, or the Sui genesis checkpoint digest. */
+  chainId: string;
+  /** EVM contract address or original Sui package ID. */
+  address: string;
+}
+
+export type Scalar = 'u8' | 'u32' | 'u64' | 'u128' | 'u256' | 'bool' | 'address';
+export type ScalarValue = string | boolean;
+export type RecordValue = Record<string, ScalarValue>;
+export type ResourceDefinition = {
+  fields: Record<string, string>;
+  global?: boolean;
+  keys?: string[];
+};
+export type Resources = Record<string, string | ResourceDefinition>;
+
+export interface RecordQuery extends Deployment {
+  resource: string;
+  /** Omit for global resources. */
+  owner?: string;
+}
+
+export interface IndexedRecord {
+  value: RecordValue;
+  transaction: string;
+  height: string;
+}
+
+export function normalizeAddress(chain: Chain, address: string): string {
+  const hex = address.toLowerCase().replace(/^0x/, '');
+  const width = chain === 'evm' ? 40 : 64;
+  if (!/^[0-9a-f]+$/.test(hex) || hex.length > width || (chain === 'evm' && hex.length !== width)) {
+    throw new Error(`Invalid ${chain} address: ${address}`);
+  }
+  return '0x' + hex.padStart(width, '0');
+}
+
+export function normalizeDeployment(deployment: Deployment): Deployment {
+  if (deployment.chain !== 'sui' && deployment.chain !== 'evm') {
+    throw new Error('Unsupported chain');
+  }
+  const validChainId =
+    deployment.chain === 'evm'
+      ? /^[1-9][0-9]*$/.test(deployment.chainId)
+      : /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(deployment.chainId);
+  if (!validChainId) throw new Error(`Invalid ${deployment.chain} chain ID`);
+  return { ...deployment, address: normalizeAddress(deployment.chain, deployment.address) };
+}
+
+const scalars: ReadonlySet<string> = new Set([
+  'u8',
+  'u32',
+  'u64',
+  'u128',
+  'u256',
+  'bool',
+  'address'
+]);
+
+export function resourceSchemas(resources: Resources) {
+  return Object.entries(resources).map(([name, definition]) => {
+    const resource =
+      typeof definition === 'string' ? { fields: { value: definition } } : definition;
+    const fields = Object.entries(resource.fields);
+    if (
+      !/^[A-Za-z_][A-Za-z_0-9]*$/.test(name) ||
+      resource.keys?.length ||
+      !fields.length ||
+      fields.some(([field, type]) => !/^[A-Za-z_][A-Za-z_0-9]*$/.test(field) || !scalars.has(type))
+    ) {
+      throw new Error(`Unsupported indexed resource: ${name}`);
+    }
+    return { name, fields: fields as [string, Scalar][], global: resource.global === true };
+  });
+}

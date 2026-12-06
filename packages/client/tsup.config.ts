@@ -2,7 +2,9 @@ import { defineConfig } from 'tsup';
 
 export default defineConfig({
   entry: {
-    'sui/index': 'src/sui/index.ts'
+    'sui/index': 'src/sui/index.ts',
+    'evm/index': 'src/evm/index.ts',
+    'indexer/index': 'src/indexer/index.ts'
   },
   format: ['esm', 'cjs'],
   dts: true,
