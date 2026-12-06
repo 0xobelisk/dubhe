@@ -87,6 +87,19 @@ a local Revive dev node to include Polkadot Hub in the same run. The fixture
 reuses the Solidity artifact, requires two funded dev accounts exposed by the
 RPC adapter, and indexes the Hub from finalized blocks.
 
+To run the same fixture on Aptos alone, start the Aptos local node and faucet,
+then enable `DUBHE_GUILD_APTOS_E2E=1`:
+
+```sh
+DUBHE_GUILD_APTOS_E2E=1 pnpm --filter dubhe-e2e-test test:integration tests/integration/guild-inventory.test.ts
+```
+
+The generated Aptos package stores keyed records in a publisher-owned Move
+table, validates the shared field limits, and emits ordered keyed delete/set
+events for transfers. `readResource` and `query` accept the ordered tuple.
+`transferResource` sends the generated entry function using the sender SDK.
+Enable both Guild flags to exercise Sui, EVM and Aptos in the same SQLite database.
+
 ## CosmWasm, Starknet and TON Counter
 
 Use the shared `e2e/counter64.config.ts` with `dubhe generate --target cosmwasm`,
@@ -187,7 +200,7 @@ pnpm --filter dubhe-e2e-test test:integration tests/integration/multi-chain-coun
 
 ## Aptos and the five-chain Counter regression
 
-`dubhe generate --target aptos --config-path e2e/counter.config.ts` writes Move resource, view and module-event bindings to `e2e/aptos/counter/sources/codegen`. The Counter's `inc` entry point calls those bindings. Aptos supports unkeyed user and global resources with unsigned integer, boolean and address fields.
+`dubhe generate --target aptos --config-path e2e/counter.config.ts` writes Move resource, view and module-event bindings to `e2e/aptos/counter/sources/codegen`. The Counter's `inc` entry point calls those bindings. Aptos supports unkeyed user and global resources with unsigned integer, boolean and address fields. Keyed user resources additionally support bounded strings, bounded `vector<u32>`, named structs and optional transfers through the Guild path above.
 
 The shared Aptos adapter at `@0xobelisk/client/aptos` takes the existing `Dubhe` SDK instance from `@0xobelisk/aptos-client`. The fixture compiles the generated Move package with the same `compilePackage` and `getPackageBytesToPublish` helpers used by the Aptos CLI's publish and upgrade commands. The adapter reuses the SDK's signing, publication, view and entry-function methods. The deployment manifest records the publisher address, publication transaction and ledger version.
 

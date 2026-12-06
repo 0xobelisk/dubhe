@@ -512,6 +512,9 @@ importers:
 
   packages/client:
     dependencies:
+      '@0xobelisk/schema':
+        specifier: workspace:*
+        version: link:../schema
       ethers:
         specifier: 6.16.0
         version: 6.16.0
@@ -612,6 +615,9 @@ importers:
 
   packages/codegen:
     dependencies:
+      '@0xobelisk/schema':
+        specifier: workspace:*
+        version: link:../schema
       chalk:
         specifier: ^5.0.1
         version: 5.6.2
@@ -625,6 +631,15 @@ importers:
       '@types/node':
         specifier: ^22.16.0
         version: 22.18.1
+      tsup:
+        specifier: 8.3.0
+        version: 8.3.0(jiti@1.21.7)(postcss@8.5.6)(tsx@4.19.0)(typescript@5.9.2)(yaml@2.8.1)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.2
+
+  packages/schema:
+    devDependencies:
       tsup:
         specifier: 8.3.0
         version: 8.3.0(jiti@1.21.7)(postcss@8.5.6)(tsx@4.19.0)(typescript@5.9.2)(yaml@2.8.1)

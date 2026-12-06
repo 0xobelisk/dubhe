@@ -1,7 +1,7 @@
-import { cp, readFile, writeFile } from 'node:fs/promises';
+import { cp } from 'node:fs/promises';
 import path from 'node:path';
 import { Dubhe } from '@0xobelisk/aptos-client';
-import { compilePackage, getPackageBytesToPublish } from '@0xobelisk/aptos-cli/package';
+import { compileAptosApp } from './aptos-local-app';
 import { createClient } from '@0xobelisk/client/aptos';
 import type { AptosDeployment } from '@0xobelisk/client/deployment';
 import { createAptosSource } from '@0xobelisk/client/indexer';
@@ -34,29 +34,7 @@ export async function prepareAptos(
     path.join(project, 'sources/counter.move')
   );
   await codegenAptos(temp, dubheConfig);
-  const framework = process.env.DUBHE_APTOS_FRAMEWORK_DIR;
-  if (framework) {
-    const manifest = path.join(project, 'Move.toml');
-    const contents = await readFile(manifest, 'utf8');
-    await writeFile(
-      manifest,
-      contents.replace(
-        /\[dependencies\.AptosFramework\][\s\S]*$/,
-        `[dependencies.AptosFramework]\nlocal = ${JSON.stringify(
-          path.resolve(framework).replace(/\\/g, '/')
-        )}\n`
-      )
-    );
-  }
-  const payload = path.join(project, 'build', 'publish.json');
-  compilePackage(
-    process.env.DUBHE_APTOS_BIN ?? 'aptos',
-    project,
-    payload,
-    [{ name: dubheConfig.name, address: payer }],
-    { skipFetchLatestGitDeps: Boolean(framework), timeout: 240_000 }
-  );
-  const { metadataBytes, byteCode } = getPackageBytesToPublish(payload);
+  const { metadataBytes, byteCode } = await compileAptosApp(project, dubheConfig.name, payer);
   const resources = dubheConfig.resources!;
   const client = createClient({ sdk, chainId, resources, indexUrl });
   const publication = await client.deploy(metadataBytes, byteCode);

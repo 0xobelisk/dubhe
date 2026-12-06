@@ -1,7 +1,10 @@
 import { mkdir, writeFile } from 'node:fs/promises';
+import { structuredResourceSchemas } from '@0xobelisk/schema';
 import path from 'node:path';
 import { checkAndUpdateLock } from './generateLock';
 import type { Component, DubheConfig } from './types';
+import { renderAptosKeyed } from './aptosKeyed';
+import { validateStructs } from './structs';
 
 const scalars = new Set(['u8', 'u32', 'u64', 'u128', 'u256', 'bool', 'address']);
 const framework = 'aptos-cli-v9.6.0';
@@ -91,15 +94,26 @@ ${
 
 export async function codegenAptos(rootDir: string, config: DubheConfig): Promise<void> {
   if (!/^[a-z][a-z0-9_]{0,30}$/.test(config.name)) throw new Error('Invalid Aptos project name');
+  validateStructs(config);
   for (const section of ['enums', 'objects', 'permits', 'scenes', 'errors'] as const) {
     if (Object.keys(config[section] ?? {}).length) {
       throw new Error(`Aptos: config section "${section}" is not supported yet`);
     }
   }
-  const sources = Object.entries(config.resources ?? {}).map(([name, entry]) => ({
-    name,
-    code: renderResource(config.name, name, entry)
-  }));
+  const resources = config.resources ?? {};
+  const structs = config.structs ?? {};
+  const sources = structuredResourceSchemas(resources, structs).map((schema) => {
+    const { name } = schema;
+    if (!/^[a-z][a-z0-9_]*$/.test(name)) throw new Error(`Aptos: invalid resource name ${name}`);
+    const entry = resources[name];
+    return {
+      name,
+      code:
+        schema.keys && typeof entry !== 'string'
+          ? renderAptosKeyed(config.name, schema, entry, structs)
+          : renderResource(config.name, name, entry)
+    };
+  });
   checkAndUpdateLock(rootDir, config);
   const project = path.join(rootDir, 'aptos', config.name);
   const generated = path.join(project, 'sources', 'codegen');

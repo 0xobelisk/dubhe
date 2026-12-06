@@ -1,3 +1,5 @@
+import type { FieldLimits } from '@0xobelisk/schema';
+
 export type ComponentType = 'Onchain' | 'Offchain';
 
 export type SchemaType =
@@ -26,6 +28,7 @@ export type Component = {
   global?: boolean;
   fields: Record<string, SchemaType>;
   keys?: string[];
+  limits?: FieldLimits;
   // Storage extension annotations
   reactive?: boolean; // generate _reactive cross-user write variants
   fungible?: boolean; // generate add/sub instead of set

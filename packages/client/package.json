@@ -108,6 +108,7 @@
     "@0xobelisk/ecs": "workspace:*",
     "@0xobelisk/graphql-client": "workspace:*",
     "@0xobelisk/grpc-client": "workspace:*",
+    "@0xobelisk/schema": "workspace:*",
     "@0xobelisk/sui-client": "workspace:*",
     "@mysten/sui-v2": "npm:@mysten/sui@2.39.0",
     "@noble/hashes": "^1.4.0",

@@ -32,13 +32,15 @@ import {
 import { expect, it } from 'vitest';
 import { dubheConfig } from '../../guild-inventory.config';
 import { createdObject, localEndpoint, publishSuiApp } from './sui-local-app';
+import { prepareAptosGuild } from './aptos-guild';
+import { prepareAptos } from './aptos-counter';
 import { sleep } from './setup';
 
 const root = path.resolve(__dirname, '../..');
 const resources = dubheConfig.resources!;
 const structs = dubheConfig.structs!;
 const run = promisify(execFile);
-type Item = readonly [season: string, item: string];
+export type Item = readonly [season: string, item: string];
 type Values = {
   durability: string;
   rarity: string;
@@ -51,7 +53,7 @@ const weaponStats = bcs.struct('WeaponStats', {
   power: bcs.u64()
 });
 
-interface Fixture {
+export interface Fixture {
   deployment: DeploymentEntry;
   source: EventSource;
   owner: string;
@@ -281,8 +283,39 @@ async function prepareEvm(
   };
 }
 
-it.runIf(process.env.DUBHE_GUILD_E2E === '1')(
-  'updates and transfers exactly one keyed Guild weapon on Sui and EVM and replays without duplicating it',
+const includeSuiEvm = process.env.DUBHE_GUILD_E2E === '1';
+const includeAptos = process.env.DUBHE_GUILD_APTOS_E2E === '1';
+
+it.runIf(includeAptos)(
+  'preserves unkeyed Aptos Counter deployments and indexing',
+  async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'dubhe-aptos-counter-'));
+    const index = new MultiChainIndex(':memory:');
+    try {
+      const counter = await prepareAptos(
+        root,
+        dir,
+        '',
+        localEndpoint(process.env.DUBHE_APTOS_RPC ?? 'http://127.0.0.1:8080/v1'),
+        localEndpoint(process.env.DUBHE_APTOS_FAUCET ?? 'http://127.0.0.1:8081')
+      );
+      const contract = counter.contract(counter.deployment);
+      await contract.write({ module: 'counter', method: 'inc' });
+      expect(await contract.readResource('value', counter.owner)).toEqual({ value: '1' });
+      expect((await index.sync(counter.source(counter.deployment))).indexed).toBe(1);
+      expect(
+        index.getRecord({ ...counter.deployment, resource: 'value', owner: counter.owner })?.value
+      ).toEqual({ value: '1' });
+    } finally {
+      index.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  240_000
+);
+
+it.runIf(includeSuiEvm || includeAptos)(
+  'updates and transfers exactly one keyed Guild weapon and replays without duplicating it',
   async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'dubhe-guild-'));
     const db = path.join(dir, 'index.sqlite');
@@ -296,25 +329,29 @@ it.runIf(process.env.DUBHE_GUILD_E2E === '1')(
       const indexUrl = `http://127.0.0.1:${socket.port}/record`;
       const query = createIndexClient(indexUrl);
       const app = dubheConfig.name;
-      await Promise.all([
-        cp(path.join(root, '../framework/src/dubhe'), path.join(dir, 'src/dubhe'), {
-          recursive: true
-        }),
-        cp(path.join(root, 'src', app), path.join(dir, 'src', app), { recursive: true }),
-        cp(path.join(root, 'evm', app), path.join(dir, 'evm', app), { recursive: true })
-      ]);
-      await codegen(dir, dubheConfig, 'localnet');
-      await codegenEvm(dir, dubheConfig);
-      const bytecode = await compileEvm(dir);
-      const fixtures = [
-        await prepareSui(dir),
-        await prepareEvm(bytecode, indexUrl, process.env.DUBHE_EVM_RPC ?? 'http://127.0.0.1:8545')
-      ];
-      if (process.env.DUBHE_GUILD_POLKADOT_RPC) {
+      const fixtures: Fixture[] = [];
+      if (includeSuiEvm) {
+        await Promise.all([
+          cp(path.join(root, '../framework/src/dubhe'), path.join(dir, 'src/dubhe'), {
+            recursive: true
+          }),
+          cp(path.join(root, 'src', app), path.join(dir, 'src', app), { recursive: true }),
+          cp(path.join(root, 'evm', app), path.join(dir, 'evm', app), { recursive: true })
+        ]);
+        await codegen(dir, dubheConfig, 'localnet');
+        await codegenEvm(dir, dubheConfig);
+        const bytecode = await compileEvm(dir);
         fixtures.push(
-          await prepareEvm(bytecode, indexUrl, process.env.DUBHE_GUILD_POLKADOT_RPC, true)
+          await prepareSui(dir),
+          await prepareEvm(bytecode, indexUrl, process.env.DUBHE_EVM_RPC ?? 'http://127.0.0.1:8545')
         );
+        if (process.env.DUBHE_GUILD_POLKADOT_RPC) {
+          fixtures.push(
+            await prepareEvm(bytecode, indexUrl, process.env.DUBHE_GUILD_POLKADOT_RPC, true)
+          );
+        }
       }
+      if (includeAptos) fixtures.push(await prepareAptosGuild(root, dir, indexUrl));
       const entries = fixtures.map((f) => f.deployment);
       const file = path.join(dir, 'dubhe.deployments.json');
       await writeDeploymentManifest(

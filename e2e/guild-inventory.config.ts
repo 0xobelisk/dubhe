@@ -19,6 +19,7 @@ export const dubheConfig = defineConfig({
         stats: 'WeaponStats'
       },
       keys: ['season_id', 'item_id'],
+      limits: { name: { minBytes: 1, maxBytes: 64 }, affixes: { maxItems: 8 } },
       transferable: true
     }
   }
