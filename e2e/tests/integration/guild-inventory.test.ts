@@ -34,6 +34,7 @@ import { dubheConfig } from '../../guild-inventory.config';
 import { createdObject, localEndpoint, publishSuiApp } from './sui-local-app';
 import { prepareAptosGuild } from './aptos-guild';
 import { prepareSolanaGuild } from './solana-guild';
+import { prepareNearGuild } from './near-guild';
 import { prepareAptos } from './aptos-counter';
 import { sleep } from './setup';
 
@@ -60,7 +61,20 @@ export interface Fixture {
   owner: string;
   recipient: string;
   mint(key: Item, values: Values): Promise<string>;
+  mintPair?(
+    first: Item,
+    firstRecord: Values,
+    second: Item,
+    secondRecord: Values
+  ): Promise<{
+    transaction: string;
+    firstSource: EventSource;
+    secondSource: EventSource;
+    firstReceipt: string;
+    secondReceipt: string;
+  }>;
   repair(key: Item, armor: string): Promise<string>;
+  sourceThroughRepair?(transaction: string): EventSource;
   transfer(key: Item): Promise<string>;
   rejectNonOwner(key: Item): Promise<void>;
   assertRollback?(key: Item): Promise<string>;
@@ -288,6 +302,7 @@ async function prepareEvm(
 const includeSuiEvm = process.env.DUBHE_GUILD_E2E === '1';
 const includeAptos = process.env.DUBHE_GUILD_APTOS_E2E === '1';
 const includeSolana = process.env.DUBHE_GUILD_SOLANA_E2E === '1';
+const includeNear = process.env.DUBHE_GUILD_NEAR_E2E === '1';
 
 it.runIf(includeAptos)(
   'preserves unkeyed Aptos Counter deployments and indexing',
@@ -317,7 +332,7 @@ it.runIf(includeAptos)(
   240_000
 );
 
-it.runIf(includeSuiEvm || includeAptos || includeSolana)(
+it.runIf(includeSuiEvm || includeAptos || includeSolana || includeNear)(
   'updates and transfers exactly one keyed Guild weapon and replays without duplicating it',
   async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'dubhe-guild-'));
@@ -356,6 +371,7 @@ it.runIf(includeSuiEvm || includeAptos || includeSolana)(
       }
       if (includeAptos) fixtures.push(await prepareAptosGuild(root, dir, indexUrl));
       if (includeSolana) fixtures.push(await prepareSolanaGuild(root, dir, indexUrl));
+      if (includeNear) fixtures.push(await prepareNearGuild(root, dir, indexUrl));
       const entries = fixtures.map((f) => f.deployment);
       const file = path.join(dir, 'dubhe.deployments.json');
       await writeDeploymentManifest(
@@ -393,6 +409,16 @@ it.runIf(includeSuiEvm || includeAptos || includeSolana)(
       });
       const projected = (f: Fixture, owner: string, key: Item) =>
         query.getRecord({ ...f.deployment, resource: 'weapon', owner, key });
+      const assertProjection = async (
+        f: Fixture,
+        owner: string,
+        key: Item,
+        expected: Values | null
+      ) => {
+        const record = await projected(f, owner, key);
+        expect(record?.value ?? null).toEqual(expected);
+        if (f.query) expect(await f.query(owner, key)).toEqual(record);
+      };
       const assertRecord = async (
         f: Fixture,
         owner: string,
@@ -400,14 +426,12 @@ it.runIf(includeSuiEvm || includeAptos || includeSolana)(
         expected: Values | null
       ) => {
         expect(await f.read(owner, key)).toEqual(expected);
-        const record = await projected(f, owner, key);
-        expect(record?.value ?? null).toEqual(expected);
-        if (f.query) expect(await f.query(owner, key)).toEqual(record);
+        await assertProjection(f, owner, key, expected);
       };
-      const sync = async (fixture: Fixture, expected: number) => {
+      const sync = async (fixture: Fixture, expected: number, source = fixture.source) => {
         let count = 0;
         for (let attempt = 0; attempt < 180; attempt++) {
-          const result = await index!.sync(fixture.source);
+          const result = await index!.sync(source);
           count += result.indexed;
           if (count >= expected) {
             expect(count).toBe(expected);
@@ -418,7 +442,50 @@ it.runIf(includeSuiEvm || includeAptos || includeSolana)(
         throw new Error(`${fixture.deployment.chain} indexed ${count}/${expected} events`);
       };
       const transfers = new Map<Fixture, string>();
+      const batches = new Map<Fixture, Awaited<ReturnType<NonNullable<Fixture['mintPair']>>>>();
       for (const [i, f] of fixtures.entries()) {
+        if (f.mintPair && f.sourceThroughRepair) {
+          const batch = await f.mintPair(first, blade, other, shield);
+          // Capture the on-chain states before backfilling the public receipt feed.
+          // This keeps later writes from adding idle blocks during each index wait.
+          expect(await f.read(f.owner, first)).toEqual(blade);
+          const repair = await f.repair(first, (90 + i).toString());
+          const chainState = await Promise.all([
+            f.read(f.owner, first),
+            f.read(f.owner, other),
+            f.read(f.recipient, first)
+          ]);
+          expect(chainState).toEqual([repaired(i), shield, null]);
+          await f.rejectNonOwner(first);
+          index!.close();
+          index = undefined;
+          transfers.set(f, await f.transfer(first));
+          index = new MultiChainIndex(db);
+
+          batches.set(f, batch);
+          await sync(f, 1, batch.firstSource);
+          expect(await projected(f, f.owner, first)).toMatchObject({
+            transaction: batch.transaction,
+            receipt: batch.firstReceipt
+          });
+          expect(await projected(f, f.owner, other)).toBeNull();
+          index!.close();
+          index = new MultiChainIndex(db);
+          await sync(f, 1, batch.secondSource);
+          expect(await projected(f, f.owner, other)).toMatchObject({
+            transaction: batch.transaction,
+            receipt: batch.secondReceipt
+          });
+          await assertProjection(f, f.owner, first, blade);
+          await sync(f, 1, f.sourceThroughRepair(repair));
+          await assertProjection(f, f.owner, first, repaired(i));
+          await assertProjection(f, f.owner, other, shield);
+          await assertProjection(f, f.recipient, first, null);
+          expect(
+            await query.getRecord({ ...f.deployment, resource: 'weapon', owner: f.owner })
+          ).toBeNull();
+          continue;
+        }
         await f.mint(first, blade);
         await f.mint(other, shield);
         await sync(f, 2);
@@ -439,7 +506,7 @@ it.runIf(includeSuiEvm || includeAptos || includeSolana)(
       const rolledBack = new Map<Fixture, string>();
       for (const f of fixtures) {
         if (f.assertRollback) rolledBack.set(f, await f.assertRollback(first));
-        transfers.set(f, await f.transfer(first));
+        if (!transfers.has(f)) transfers.set(f, await f.transfer(first));
       }
       index = new MultiChainIndex(db);
       for (const [i, f] of fixtures.entries()) {
@@ -464,6 +531,25 @@ it.runIf(includeSuiEvm || includeAptos || includeSolana)(
           'SELECT record_key, change_json FROM events WHERE chain = ? AND chain_id = ? AND transaction_id = ? ORDER BY event_index'
         );
         for (const f of fixtures) {
+          const batch = batches.get(f);
+          if (batch) {
+            const receipts = sqlite
+              .prepare(
+                'SELECT event_id, event_index FROM events WHERE chain = ? AND chain_id = ? AND deployment = ? AND transaction_id = ? ORDER BY event_id'
+              )
+              .all(
+                f.deployment.chain,
+                f.deployment.chainId,
+                f.deployment.address,
+                batch.transaction
+              );
+            expect(receipts).toEqual(
+              [batch.firstReceipt, batch.secondReceipt].sort().map((event_id) => ({
+                event_id,
+                event_index: 0
+              }))
+            );
+          }
           const failed = rolledBack.get(f);
           if (failed)
             expect(events.all(f.deployment.chain, f.deployment.chainId, failed)).toEqual([]);
@@ -531,5 +617,5 @@ it.runIf(includeSuiEvm || includeAptos || includeSolana)(
       await rm(dir, { recursive: true, force: true });
     }
   },
-  480_000
+  includeNear ? 900_000 : 480_000
 );

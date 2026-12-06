@@ -7,7 +7,7 @@ import {
   sign
 } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { cp, readFile } from 'node:fs/promises';
+import { cp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { fromBase58, toBase58 } from '@mysten/sui/utils';
@@ -23,7 +23,7 @@ import {
 } from '@0xobelisk/client/near';
 import { createNearDataReader, createNearSource } from '@0xobelisk/client/indexer';
 import type { NearDeployment } from '@0xobelisk/client/deployment';
-import { codegenNear } from '@0xobelisk/sui-common';
+import { codegenNear, type DubheConfig } from '@0xobelisk/sui-common';
 import { dubheConfig } from '../../counter.config';
 
 const run = promisify(execFile);
@@ -98,6 +98,17 @@ function testEndpoint(value: string, allowPublic: boolean) {
   return url.href;
 }
 
+const fetchFixtureRpc: typeof fetch = async (url, options) => {
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch(url, { ...options, signal: AbortSignal.timeout(20_000) });
+    if (response.status !== 429 || attempt >= 6) return response;
+    const retryAfter = Number(response.headers.get('retry-after'));
+    const delay = Math.min(30_000, Math.max(1_000 * 2 ** attempt, retryAfter * 1_000 || 0));
+    await response.body?.cancel();
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+};
+
 export function dubheReceipts(outcome: NearTransactionOutcome, executor: string): NearOutcome[] {
   return outcome.receipts_outcome.filter(
     (receipt) =>
@@ -108,14 +119,20 @@ export function dubheReceipts(outcome: NearTransactionOutcome, executor: string)
   );
 }
 
-export async function prepareNear(root: string, temp: string, indexUrl: string) {
+export async function prepareNear(
+  root: string,
+  temp: string,
+  indexUrl: string,
+  appConfig: DubheConfig = dubheConfig
+) {
   const config = process.env;
   const payerFile = config.DUBHE_NEAR_SIGNER_FILE;
   const dataUrl = config.DUBHE_NEAR_DATA;
   if (!payerFile || !dataUrl) throw new Error('Set DUBHE_NEAR_SIGNER_FILE and DUBHE_NEAR_DATA');
   const allowPublic = config.DUBHE_NEAR_CHAIN_ID === 'testnet';
   const rpc = createNearRpc(
-    testEndpoint(config.DUBHE_NEAR_RPC ?? 'http://127.0.0.1:3030', allowPublic)
+    testEndpoint(config.DUBHE_NEAR_RPC ?? 'http://127.0.0.1:3030', allowPublic),
+    fetchFixtureRpc
   );
   const { chain_id: chainId } = await rpc.call<{ chain_id: string }>('status', []);
   if (
@@ -146,6 +163,18 @@ export async function prepareNear(root: string, temp: string, indexUrl: string) 
       }
     }
   };
+  // Receipt outcomes are finalized, so replay can reuse the same feed responses.
+  const blocks = new Map<number, ReturnType<typeof fetchReceiptBlock>>();
+  function readReceiptBlock(height: number) {
+    const cached = blocks.get(height);
+    if (cached) return cached;
+    const read = fetchReceiptBlock(height).catch((error) => {
+      blocks.delete(height);
+      throw error;
+    });
+    blocks.set(height, read);
+    return read;
+  }
   const payer = JSON.parse(await readFile(payerFile, 'utf8')) as {
     accountId: string;
     privateKey: string;
@@ -156,10 +185,14 @@ export async function prepareNear(root: string, temp: string, indexUrl: string) 
   const { privateKey } = generateKeyPairSync('ed25519');
   const contract = accountSigner(accountId, privateKey);
 
-  const project = path.join(temp, 'near', dubheConfig.name);
-  await cp(path.join(root, 'near/counter/src/lib.rs'), path.join(project, 'src/lib.rs'));
-  await codegenNear(temp, dubheConfig);
-  await cp(path.join(root, 'near/counter/Cargo.lock'), path.join(project, 'Cargo.lock'));
+  const project = path.join(temp, 'near', appConfig.name);
+  await cp(path.join(root, 'near', appConfig.name, 'src/lib.rs'), path.join(project, 'src/lib.rs'));
+  await codegenNear(temp, appConfig);
+  const lock = await readFile(path.join(root, 'near/counter/Cargo.lock'), 'utf8');
+  await writeFile(
+    path.join(project, 'Cargo.lock'),
+    lock.replace('name = "counter"', 'name = "' + appConfig.name + '"')
+  );
   const targetDir = path.join(project, 'target');
   await run(
     config.DUBHE_NEAR_CARGO_BIN ?? 'cargo',
@@ -175,12 +208,14 @@ export async function prepareNear(root: string, temp: string, indexUrl: string) 
     { cwd: project, timeout: 300_000 }
   );
   const wasm = await readFile(
-    path.join(targetDir, 'wasm32-unknown-unknown', 'release', dubheConfig.name + '.wasm')
+    path.join(targetDir, 'wasm32-unknown-unknown', 'release', appConfig.name + '.wasm')
   );
 
+  // Fund the deployed Wasm and leave room for the fixture's account metadata and records.
+  const deposit = BigInt(Math.max(100_000, wasm.length + 20_000)) * 10n ** 19n;
   const provision = await creator.signActions(accountId, rpc, [
     Buffer.of(0),
-    Buffer.concat([Buffer.of(3), le(10n ** 24n, 16)]),
+    Buffer.concat([Buffer.of(3), le(deposit, 16)]),
     Buffer.concat([Buffer.of(5, 0), contract.raw, le(0n, 8), Buffer.of(1)])
   ]);
   const created = await rpc.call<NearTransactionOutcome>('send_tx', {
@@ -191,8 +226,10 @@ export async function prepareNear(root: string, temp: string, indexUrl: string) 
     throw new Error(`Failed to create NEAR fixture account in ${created.transaction.hash}`);
   }
 
-  const resources = dubheConfig.resources!;
-  const client = createClient({ rpc, chainId, resources, signer: contract.signer, indexUrl });
+  const { resources = {}, structs } = appConfig;
+  const clientFor = (signer: NearSigner) =>
+    createClient({ rpc, chainId, resources, structs, signer, indexUrl });
+  const client = clientFor(contract.signer);
   const publication = await client.deploy(wasm);
   const publishReceipt = publication.receipts_outcome.find(
     ({ outcome }) => outcome.executor_id === accountId
@@ -202,6 +239,8 @@ export async function prepareNear(root: string, temp: string, indexUrl: string) 
 
   return {
     owner: accountId,
+    payer: payer.accountId,
+    payerContract: clientFor(creator.signer).contract(accountId),
     deployment: {
       chain: 'near',
       chainId,
@@ -234,9 +273,10 @@ export async function prepareNear(root: string, temp: string, indexUrl: string) 
         accountId: entry.address,
         fromBlock: BigInt(entry.startHeight),
         resources,
+        structs,
         blocksPerPoll,
-        concurrentReads: allowPublic && !config.DUBHE_NEAR_DATA_KEY ? 2 : 4,
-        readBlock: fetchReceiptBlock
+        concurrentReads: 4,
+        readBlock: readReceiptBlock
       }),
     receiptHeight: async (receipt: NearOutcome): Promise<number> =>
       (await rpc.call<NearBlock>('block', { block_id: receipt.block_hash })).header.height

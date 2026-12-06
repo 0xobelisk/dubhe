@@ -65,7 +65,7 @@ the value above JavaScript's safe integer range is preserved, and that the
 Anvil record and cursor remain independent. The test uses an Anvil-only
 balance and impersonation override for the local account.
 
-## Guild inventory on Sui, EVM, Aptos and Solana
+## Guild inventory on Sui, EVM, Aptos, Solana and NEAR
 
 Run against the same local Sui RPC/faucet and Anvil setup as the Counter fixture:
 
@@ -115,6 +115,19 @@ second instruction fails rolls back both account changes and produces no index
 rows. It also checks restart, duplicate replay and a rebuild from finalized slots.
 Enable all three Guild flags to cover Sui, EVM, Aptos and Solana in one SQLite
 database.
+
+For NEAR Guild, set the NEAR RPC, finalized receipt feed, signer and Wasm
+toolchain variables from the Counter section below:
+
+```sh
+DUBHE_GUILD_NEAR_E2E=1 pnpm --filter dubhe-e2e-test test:integration tests/integration/guild-inventory.test.ts
+```
+
+NEAR stores a Borsh record per resource, account and ordered key. A transfer
+removes the sender's record and writes the recipient's record in one receipt.
+The test also creates two weapons in separate receipts of one transaction,
+reopens SQLite between them, checks both receipt IDs, and replays finalized
+history into an empty database.
 
 ## CosmWasm, Starknet and TON Counter
 

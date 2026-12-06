@@ -1,7 +1,10 @@
+import { structuredResourceSchemas } from '@0xobelisk/schema';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { checkAndUpdateLock } from './generateLock';
 import type { Component, DubheConfig } from './types';
+import { nearKeyedHelpers, renderNearKeyed } from './nearKeyed';
+import { validateStructs } from './structs';
 
 const codecs = new Map([
   ['u8', 'u8'],
@@ -138,16 +141,100 @@ export async function codegenNear(rootDir: string, config: DubheConfig): Promise
       throw new Error(`NEAR: config section "${section}" is not supported yet`);
     }
   }
-  const resources = Object.entries(config.resources ?? {});
-  const generated = resources.map(([name, entry]) => renderResource(name, entry));
-  const readers = resources.map(([name, entry]) => {
-    const global = typeof entry !== 'string' && entry.global;
-    const load = global ? '' : 'owner.expect("Dubhe resource requires an owner")';
-    return `        "${name}" => resource_${name}::Record::load(${load}).map(|record| record.value()),`;
+  validateStructs(config);
+  const resources = config.resources ?? {};
+  const structs = config.structs ?? {};
+  const schemas = structuredResourceSchemas(resources, structs);
+  const generated = schemas.map((schema) => {
+    const entry = resources[schema.name];
+    if (!/^[a-z][a-z0-9_]*$/.test(schema.name)) throw new Error('Invalid NEAR resource name');
+    return schema.keys && typeof entry !== 'string'
+      ? renderNearKeyed(schema, entry, structs)
+      : renderResource(schema.name, entry);
   });
-  const hasU256 = resources.some(([, entry]) =>
-    typeof entry === 'string' ? entry === 'u256' : Object.values(entry.fields).includes('u256')
+  const keyed = schemas.filter((schema) => schema.keys);
+  const transfers = keyed.filter(({ name }) => {
+    const entry = resources[name];
+    return typeof entry !== 'string' && entry.transferable;
+  });
+  const readers = schemas
+    .filter((schema) => !schema.keys)
+    .map(({ global, name }) => {
+      const load = global ? '' : 'owner.expect("Dubhe resource requires an owner")';
+      return (
+        '        "' +
+        name +
+        '" => resource_' +
+        name +
+        '::Record::load(' +
+        load +
+        ').map(|record| record.value()),'
+      );
+    });
+  const keyedReaders = keyed.map(
+    ({ name }) =>
+      '        "' +
+      name +
+      '" => resource_' +
+      name +
+      '::Record::load(owner, &resource_' +
+      name +
+      '::Key::from_values(key)).map(|record| record.value()),'
   );
+  const transferCalls = transfers.map(
+    ({ name }) =>
+      '        "' +
+      name +
+      '" => resource_' +
+      name +
+      '::Record::transfer(&resource_' +
+      name +
+      '::Key::from_values(key), recipient),'
+  );
+  const keyedExports = !keyed.length
+    ? ''
+    : `
+pub fn read_keyed(resource: &str, owner: &AccountId, key: &[Value]) -> Option<Value> {
+    match resource {
+${keyedReaders.join('\n')}
+        _ => env::panic_str("Unknown keyed Dubhe resource"),
+    }
+}
+`;
+  const transferExports = !transfers.length
+    ? ''
+    : `
+pub fn transfer(resource: &str, key: &[Value], recipient: &AccountId) {
+    match resource {
+${transferCalls.join('\n')}
+        _ => env::panic_str("Dubhe resource is not transferable"),
+    }
+}
+`;
+  const starterSource = !keyed.length
+    ? starter
+    : starter
+        .replace('owner: Option<AccountId>)', 'owner: Option<AccountId>, key: Option<Vec<Value>>)')
+        .replace(
+          'codegen::read(&resource, owner.as_ref())',
+          `match key {
+            Some(key) => codegen::read_keyed(&resource, owner.as_ref().expect("Missing Dubhe owner"), &key),
+            None => codegen::read(&resource, owner.as_ref()),
+        }`
+        )
+        .replace(
+          '\n}\n',
+          transfers.length
+            ? `
+
+    pub fn dubhe_transfer(&mut self, resource: String, key: Vec<Value>, recipient: AccountId) {
+        codegen::transfer(&resource, &key, &recipient);
+    }
+}
+`
+            : '\n}\n'
+        );
+
   checkAndUpdateLock(rootDir, config);
   const project = path.join(rootDir, 'near', config.name);
   const src = path.join(project, 'src');
@@ -155,11 +242,16 @@ export async function codegenNear(rootDir: string, config: DubheConfig): Promise
   await writeFile(
     path.join(src, 'codegen.rs'),
     helpers.replace('__READERS__', readers.join('\n')) +
-      (hasU256 ? decimal : '') +
+      (keyed.length || schemas.some((schema) => schema.fields.some(([, type]) => type === 'u256'))
+        ? decimal
+        : '') +
+      (keyed.length ? nearKeyedHelpers : '') +
+      keyedExports +
+      transferExports +
       generated.join('')
   );
   const scaffolds = [
-    [path.join(src, 'lib.rs'), starter],
+    [path.join(src, 'lib.rs'), starterSource],
     [
       path.join(project, 'Cargo.toml'),
       `[package]

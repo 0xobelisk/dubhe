@@ -2,10 +2,11 @@ import { base58 } from '@scure/base';
 import {
   normalizeAddress,
   normalizeDeployment,
-  resourceSchemas,
+  structuredResourceSchemas,
+  type Structs,
   type Resources
 } from '../indexed/types';
-import { decodeNearRecord } from '../near/records';
+import { decodeNearKey, decodeNearRecord } from '../near/records';
 import {
   NearRpcError,
   outcomeSucceeded,
@@ -65,6 +66,7 @@ export function createNearSource(config: {
   accountId: string;
   fromBlock: bigint;
   resources: Resources;
+  structs?: Structs;
   readBlock: (height: number) => Promise<NearDataBlock>;
   blocksPerPoll?: number;
   concurrentReads?: number;
@@ -74,7 +76,12 @@ export function createNearSource(config: {
     chainId: config.chainId,
     address: config.accountId
   });
-  const schemas = new Map(resourceSchemas(config.resources).map((schema) => [schema.name, schema]));
+  const schemas = new Map(
+    structuredResourceSchemas(config.resources, config.structs).map((schema) => [
+      schema.name,
+      schema
+    ])
+  );
   const limit = config.blocksPerPoll ?? 16;
   const concurrency = config.concurrentReads ?? 4;
   if (
@@ -120,10 +127,12 @@ export function createNearSource(config: {
           }
           if (
             event.standard !== 'dubhe' ||
-            event.version !== '1.0.0' ||
-            event.event !== 'record_set'
+            (event.version !== '1.0.0' && event.version !== '2.0.0')
           )
             continue;
+          const keyed = event.version === '2.0.0';
+          const remove = event.event === 'record_delete';
+          if (event.event !== 'record_set' && (!keyed || !remove)) continue;
           if (
             !Array.isArray(event.data) ||
             event.data.length !== 1 ||
@@ -132,9 +141,11 @@ export function createNearSource(config: {
           ) {
             throw new Error('Invalid Dubhe NEAR event payload');
           }
-          const { resource, owner, value } = event.data[0];
+          const { resource, owner, value, key } = event.data[0];
           const schema = schemas.get(resource);
           if (!schema) continue;
+          if (keyed !== Boolean(schema.keys) || (remove && value !== undefined))
+            throw new Error('NEAR event does not match resource schema');
           if (schema.global ? owner !== null : typeof owner !== 'string') {
             throw new Error('Invalid Dubhe NEAR event owner');
           }
@@ -145,7 +156,10 @@ export function createNearSource(config: {
             index,
             resource,
             owner: schema.global ? undefined : normalizeAddress('near', owner),
-            change: { kind: 'set', value: decodeNearRecord(schema, value) }
+            key: keyed ? decodeNearKey(schema, key) : undefined,
+            change: remove
+              ? { kind: 'delete' }
+              : { kind: 'set', value: decodeNearRecord(schema, value) }
           });
         }
       }
