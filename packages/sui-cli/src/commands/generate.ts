@@ -53,13 +53,13 @@ const commandModule: CommandModule<Options, Options> = {
         handlerExit();
         return;
       }
-      if (network == 'default') {
-        network = await getDefaultNetwork();
-        console.log(chalk.yellow(`Use default network: [${network}]`));
+      const suiNetwork = network === 'default' ? await getDefaultNetwork() : network;
+      if (network === 'default') {
+        console.log(chalk.yellow(`Use default network: ${suiNetwork}`));
       }
       const initialMode: 0 | 1 = mode === 'dapp_subsidizes' ? 0 : 1;
       await generateFromConfig(configPath, (rootDir, config) =>
-        codegen(rootDir, config, network, initialMode)
+        codegen(rootDir, config, suiNetwork, initialMode)
       );
       handlerExit();
     } catch (error: any) {
