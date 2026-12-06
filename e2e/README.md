@@ -65,7 +65,7 @@ the value above JavaScript's safe integer range is preserved, and that the
 Anvil record and cursor remain independent. The test uses an Anvil-only
 balance and impersonation override for the local account.
 
-## Sui and EVM Guild inventory
+## Guild inventory on Sui, EVM, Aptos and Solana
 
 Run against the same local Sui RPC/faucet and Anvil setup as the Counter fixture:
 
@@ -98,7 +98,23 @@ The generated Aptos package stores keyed records in a publisher-owned Move
 table, validates the shared field limits, and emits ordered keyed delete/set
 events for transfers. `readResource` and `query` accept the ordered tuple.
 `transferResource` sends the generated entry function using the sender SDK.
-Enable both Guild flags to exercise Sui, EVM and Aptos in the same SQLite database.
+
+For Solana Guild, start the local validator and configure the SBF tools as in
+the Counter section below. Solana can also run on its own:
+
+```sh
+DUBHE_GUILD_SOLANA_E2E=1 pnpm --filter dubhe-e2e-test test:integration tests/integration/guild-inventory.test.ts
+```
+
+The generated Rust bindings derive one PDA per program, resource, owner and
+ordered key tuple. The keyed account stores the full owner and key with a
+versioned payload for the bounded name, affixes and nested stats. Set and delete
+logs update the same keyed projection as the other chains. The fixture checks
+that transfer closes the source PDA and that a transaction whose
+second instruction fails rolls back both account changes and produces no index
+rows. It also checks restart, duplicate replay and a rebuild from finalized slots.
+Enable all three Guild flags to cover Sui, EVM, Aptos and Solana in one SQLite
+database.
 
 ## CosmWasm, Starknet and TON Counter
 
@@ -165,7 +181,7 @@ confirmed writes. It logs public transaction identifiers.
 
 ## Add Solana to the Counter regression
 
-The same `e2e/counter.config.ts` generates Solana account and event bindings with `dubhe generate --target solana --config-path e2e/counter.config.ts`. The generated Rust crate lives in `e2e/solana/counter`. Its Counter instruction uses the generated bindings to store a record in a program-derived account and emit the new value. Solana supports unkeyed user and global resources with unsigned integer, boolean and address fields.
+The same `e2e/counter.config.ts` generates Solana account and event bindings with `dubhe generate --target solana --config-path e2e/counter.config.ts`. The generated Rust crate lives in `e2e/solana/counter`. Its Counter instruction uses the generated bindings to store a record in a program-derived account and emit the new value. Solana supports unkeyed user and global resources with unsigned integer, boolean and address fields. Owner-scoped keyed resources also support bounded ASCII strings, bounded vector<u32> fields, and named structs as shown in the Guild fixture.
 
 Install Agave's Solana CLI and SBF build tools, then start `solana-test-validator` alongside Sui and Anvil. To run all three deployments from the same config:
 

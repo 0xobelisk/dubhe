@@ -1,19 +1,35 @@
 import { PublicKey } from '@solana/web3.js';
-import { type RecordValue, type Scalar, resourceSchemas } from '../indexed/types';
+import { keyedRecordLayout, scalarWidths } from '@0xobelisk/schema';
+import {
+  resourceSchemas,
+  structuredResourceSchemas,
+  type RecordValue,
+  type Resources,
+  type Structs
+} from '../indexed/types';
 
 type Schema = ReturnType<typeof resourceSchemas>[number];
-const widths: Record<Scalar, number> = {
-  u8: 1,
-  u32: 4,
-  u64: 8,
-  u128: 16,
-  u256: 32,
-  bool: 1,
-  address: 32
-};
 const utf8 = new TextEncoder();
 
-export function recordAddress(program: PublicKey, schema: Schema, owner?: PublicKey): PublicKey {
+export function solanaSchemas(resources: Resources, structs?: Structs) {
+  const schemas = new Map(
+    structuredResourceSchemas(resources, structs).map((schema) => [schema.name, schema])
+  );
+  for (const schema of schemas.values()) {
+    if (schema.keys) keyedRecordLayout(schema);
+  }
+  const legacy = new Map(
+    resourceSchemas(
+      Object.fromEntries(Object.entries(resources).filter(([name]) => !schemas.get(name)?.keys))
+    ).map((schema) => [schema.name, schema])
+  );
+  return { schemas, legacy };
+}
+export function recordAddress(
+  program: PublicKey,
+  schema: Pick<Schema, 'name' | 'global'>,
+  owner?: PublicKey
+): PublicKey {
   if (schema.global === (owner !== undefined))
     throw new Error(`Unexpected owner for Solana resource ${schema.name}`);
   return PublicKey.findProgramAddressSync(
@@ -23,13 +39,13 @@ export function recordAddress(program: PublicKey, schema: Schema, owner?: Public
 }
 
 export function decodeRecord(schema: Schema, bytes: Uint8Array): RecordValue {
-  const expected = schema.fields.reduce((size, [, type]) => size + widths[type], 0);
+  const expected = schema.fields.reduce((size, [, type]) => size + scalarWidths[type], 0);
   if (bytes.length !== expected) throw new Error(`Invalid Solana account data for ${schema.name}`);
   let offset = 0;
   return Object.fromEntries(
     schema.fields.map(([name, type]) => {
-      const field = bytes.subarray(offset, offset + widths[type]);
-      offset += widths[type];
+      const field = bytes.subarray(offset, offset + scalarWidths[type]);
+      offset += scalarWidths[type];
       if (type === 'address') return [name, new PublicKey(field).toBase58()];
       if (type === 'bool') {
         if (field[0] > 1) throw new Error(`Invalid Solana boolean at ${schema.name}.${name}`);

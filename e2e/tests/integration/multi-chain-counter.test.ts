@@ -1,11 +1,11 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { codegen, codegenEvm, codegenSolana } from '@0xobelisk/sui-common';
-import { Connection, Keypair, LAMPORTS_PER_SOL } from '@solana/web3.js';
+import { Keypair } from '@solana/web3.js';
 import { createClient as createSolanaClient } from '@0xobelisk/client/solana';
 import {
   assertDeploymentSchema,
@@ -37,6 +37,7 @@ import { createdObject, localEndpoint, publishSuiApp } from './sui-local-app';
 import { dubheReceipts, prepareNear } from './near-counter';
 import { prepareAptos } from './aptos-counter';
 import { prepareStellar } from './stellar-counter';
+import { publishSolanaApp, solanaLocalRpc } from './solana-local-app';
 
 const run = promisify(execFile);
 const root = path.resolve(__dirname, '../..');
@@ -112,112 +113,12 @@ async function prepareEvm(rootDir: string, rpcUrl: string, indexUrl: string) {
 }
 
 async function prepareSolana(rootDir: string, rpc: string, indexUrl: string) {
-  const project = path.join(rootDir, 'solana', dubheConfig.name);
-  const artifactDir = path.join(project, 'target', 'deploy');
-  const artifact = path.join(artifactDir, dubheConfig.name + '.so');
-  const buildBinary = process.env.DUBHE_SOLANA_BUILD_BIN;
-  const platformTools = process.env.DUBHE_SOLANA_PLATFORM_TOOLS;
-  const buildOptions = { cwd: project, timeout: 480_000, maxBuffer: 8 * 1024 * 1024 };
-  if (platformTools) {
-    const rust = path.join(platformTools, 'rust', 'bin');
-    const executable = (name: string) =>
-      path.join(rust, name + (process.platform === 'win32' ? '.exe' : ''));
-    const targetDir = path.join(project, 'target');
-    await run(
-      executable('cargo'),
-      [
-        'build',
-        '--target',
-        'sbf-solana-solana',
-        '--release',
-        '--locked',
-        '--target-dir',
-        targetDir
-      ],
-      { ...buildOptions, env: { ...process.env, RUSTC: executable('rustc') } }
-    );
-    await mkdir(artifactDir, { recursive: true });
-    await cp(
-      path.join(targetDir, 'sbf-solana-solana', 'release', dubheConfig.name + '.so'),
-      artifact
-    );
-  } else
-    await run(
-      buildBinary ?? 'cargo',
-      [
-        ...(buildBinary ? [] : ['build-sbf']),
-        '--manifest-path',
-        path.join(project, 'Cargo.toml'),
-        '--sbf-out-dir',
-        artifactDir,
-        ...(process.env.DUBHE_SOLANA_TOOLS_VERSION
-          ? ['--tools-version', process.env.DUBHE_SOLANA_TOOLS_VERSION]
-          : []),
-        '--',
-        '--locked'
-      ],
-      buildOptions
-    );
-
-  const connection = new Connection(rpc, 'confirmed');
-  const fundedKeypair = process.env.DUBHE_SOLANA_FUNDED_KEYPAIR;
-  const deployer = fundedKeypair
-    ? Keypair.fromSecretKey(Uint8Array.from(JSON.parse(await readFile(fundedKeypair, 'utf8'))))
-    : Keypair.generate();
-  const program = Keypair.generate();
-  const authorityFile = path.join(rootDir, 'solana-deployer.json');
-  const programFile = path.join(rootDir, 'solana-program.json');
-  await Promise.all([
-    writeFile(authorityFile, JSON.stringify([...deployer.secretKey]), { mode: 0o600 }),
-    writeFile(programFile, JSON.stringify([...program.secretKey]), { mode: 0o600 })
-  ]);
-  if (fundedKeypair) {
-    if ((await connection.getBalance(deployer.publicKey)) < 5 * LAMPORTS_PER_SOL) {
-      throw new Error('The Solana fixture payer needs at least 5 local SOL');
-    }
-  } else {
-    const latest = await connection.getLatestBlockhash('confirmed');
-    const airdrop = await connection.requestAirdrop(deployer.publicKey, 5 * LAMPORTS_PER_SOL);
-    const funds = await connection.confirmTransaction(
-      { ...latest, signature: airdrop },
-      'confirmed'
-    );
-    if (funds.value.err) throw new Error('Solana local faucet did not fund the deployer');
-  }
-
-  const { stdout } = await run(
-    process.env.DUBHE_SOLANA_BIN ?? 'solana',
-    [
-      '--url',
-      rpc,
-      '--keypair',
-      authorityFile,
-      '--output',
-      'json',
-      'program',
-      'deploy',
-      '--program-id',
-      programFile,
-      artifact
-    ],
-    { timeout: 120_000 }
+  const { connection, deployer, deployment } = await publishSolanaApp(
+    rootDir,
+    dubheConfig.name,
+    rpc
   );
-  const receipt = JSON.parse(stdout) as { programId: string; signature?: string };
-  const address = program.publicKey.toBase58();
-  if (receipt.programId !== address)
-    throw new Error('Solana deployment returned the wrong program ID');
-  const [publication] = await connection.getSignaturesForAddress(
-    program.publicKey,
-    { limit: 1 },
-    'confirmed'
-  );
-  const signature = receipt.signature ?? publication?.signature;
-  if (!signature) throw new Error('Solana deployment did not return a transaction');
-  const status = await connection.getSignatureStatus(signature, { searchTransactionHistory: true });
-  if (!status.value || status.value.err)
-    throw new Error('Solana deployment transaction was not accepted');
-
-  const chainId = await connection.getGenesisHash();
+  const { chainId } = deployment;
   const client = createSolanaClient({
     chainId,
     connection,
@@ -233,13 +134,7 @@ async function prepareSolana(rootDir: string, rpc: string, indexUrl: string) {
   });
   return {
     owner: deployer.publicKey.toBase58(),
-    deployment: {
-      chain: 'solana',
-      chainId,
-      address,
-      startHeight: String(status.value.slot),
-      transaction: signature
-    } satisfies SolanaDeployment,
+    deployment,
     program: (entry: SolanaDeployment) => client.program(entry.address),
     source: (entry: SolanaDeployment) =>
       createSolanaSource({
@@ -272,9 +167,7 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
     const suiRpc = localEndpoint(process.env.DUBHE_SUI_RPC ?? 'http://127.0.0.1:9000');
     const faucet = localEndpoint(process.env.DUBHE_SUI_FAUCET ?? 'http://127.0.0.1:9123');
     const evmRpc = localEndpoint(process.env.DUBHE_EVM_RPC ?? 'http://127.0.0.1:8545');
-    const solanaRpc = includeSolana
-      ? localEndpoint(process.env.DUBHE_SOLANA_RPC ?? 'http://127.0.0.1:8899')
-      : undefined;
+    const solanaRpc = includeSolana ? localEndpoint(solanaLocalRpc()) : undefined;
     const database = path.join(temp, 'index.sqlite');
     let index = new MultiChainIndex(database);
     const server = createIndexServer({ getRecord: (query) => index.getRecord(query) });
@@ -406,7 +299,7 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
         stellarValue = '1'
       ) {
         const deadline = Date.now() + (solanaSource ? 75_000 : 15_000);
-        let observed: Record<string, string | undefined> = {};
+        let observed: Record<string, unknown> = {};
         do {
           await Promise.all([
             observed.sui !== expected && index.sync(suiSource),

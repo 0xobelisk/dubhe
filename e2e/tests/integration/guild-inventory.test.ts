@@ -33,6 +33,7 @@ import { expect, it } from 'vitest';
 import { dubheConfig } from '../../guild-inventory.config';
 import { createdObject, localEndpoint, publishSuiApp } from './sui-local-app';
 import { prepareAptosGuild } from './aptos-guild';
+import { prepareSolanaGuild } from './solana-guild';
 import { prepareAptos } from './aptos-counter';
 import { sleep } from './setup';
 
@@ -62,6 +63,7 @@ export interface Fixture {
   repair(key: Item, armor: string): Promise<string>;
   transfer(key: Item): Promise<string>;
   rejectNonOwner(key: Item): Promise<void>;
+  assertRollback?(key: Item): Promise<string>;
   read(owner: string, key: Item): Promise<RecordValue | null>;
   query?(owner: string, key: Item): Promise<IndexedRecord | null>;
 }
@@ -285,6 +287,7 @@ async function prepareEvm(
 
 const includeSuiEvm = process.env.DUBHE_GUILD_E2E === '1';
 const includeAptos = process.env.DUBHE_GUILD_APTOS_E2E === '1';
+const includeSolana = process.env.DUBHE_GUILD_SOLANA_E2E === '1';
 
 it.runIf(includeAptos)(
   'preserves unkeyed Aptos Counter deployments and indexing',
@@ -314,7 +317,7 @@ it.runIf(includeAptos)(
   240_000
 );
 
-it.runIf(includeSuiEvm || includeAptos)(
+it.runIf(includeSuiEvm || includeAptos || includeSolana)(
   'updates and transfers exactly one keyed Guild weapon and replays without duplicating it',
   async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'dubhe-guild-'));
@@ -352,6 +355,7 @@ it.runIf(includeSuiEvm || includeAptos)(
         }
       }
       if (includeAptos) fixtures.push(await prepareAptosGuild(root, dir, indexUrl));
+      if (includeSolana) fixtures.push(await prepareSolanaGuild(root, dir, indexUrl));
       const entries = fixtures.map((f) => f.deployment);
       const file = path.join(dir, 'dubhe.deployments.json');
       await writeDeploymentManifest(
@@ -432,7 +436,11 @@ it.runIf(includeSuiEvm || includeAptos)(
 
       index.close();
       index = undefined;
-      for (const f of fixtures) transfers.set(f, await f.transfer(first));
+      const rolledBack = new Map<Fixture, string>();
+      for (const f of fixtures) {
+        if (f.assertRollback) rolledBack.set(f, await f.assertRollback(first));
+        transfers.set(f, await f.transfer(first));
+      }
       index = new MultiChainIndex(db);
       for (const [i, f] of fixtures.entries()) {
         await sync(f, 2);
@@ -456,6 +464,9 @@ it.runIf(includeSuiEvm || includeAptos)(
           'SELECT record_key, change_json FROM events WHERE chain = ? AND chain_id = ? AND transaction_id = ? ORDER BY event_index'
         );
         for (const f of fixtures) {
+          const failed = rolledBack.get(f);
+          if (failed)
+            expect(events.all(f.deployment.chain, f.deployment.chainId, failed)).toEqual([]);
           expect(events.all(f.deployment.chain, f.deployment.chainId, transfers.get(f)!)).toEqual([
             { record_key: JSON.stringify(first), change_json: JSON.stringify({ kind: 'delete' }) },
             {

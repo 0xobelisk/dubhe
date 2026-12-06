@@ -10,11 +10,20 @@ import {
 import { createIndexClient } from '../indexed/client';
 import {
   normalizeDeployment,
-  resourceSchemas,
   type Deployment,
-  type Resources
+  type RecordValue,
+  type Resources,
+  type Structs
 } from '../indexed/types';
-import { decodeRecord, recordAddress } from './records';
+import { decodeRecord, recordAddress, solanaSchemas } from './records';
+import {
+  keyedAddress,
+  packKey,
+  packRecord,
+  unpackAccount,
+  unpackKey,
+  type SolanaKey
+} from './keyed';
 
 export interface SolanaSigner {
   publicKey: PublicKey;
@@ -25,13 +34,14 @@ export function createClient(config: {
   connection: Connection;
   chainId: string;
   resources: Resources;
+  structs?: Structs;
   signer?: SolanaSigner;
   indexUrl?: string;
   commitment?: Commitment;
 }) {
   const { connection } = config;
   const commitment = config.commitment ?? 'confirmed';
-  const schemas = new Map(resourceSchemas(config.resources).map((schema) => [schema.name, schema]));
+  const { schemas, legacy } = solanaSchemas(config.resources, config.structs);
   const index = config.indexUrl ? createIndexClient(config.indexUrl) : undefined;
 
   async function ensureChain() {
@@ -54,20 +64,90 @@ export function createClient(config: {
         address
       });
       const program = new PublicKey(deployment.address);
+      function accountFor(resource: string, owner?: PublicKey, input?: SolanaKey) {
+        const schema = getSchema(resource);
+        if (schema.keys) {
+          if (!owner || !input)
+            throw new Error(`Solana keyed resource requires its owner and key: ${resource}`);
+          return keyedAddress(program, resource, owner, packKey(schema, input));
+        }
+        if (input?.length) throw new Error(`Solana resource does not have keys: ${resource}`);
+        return recordAddress(program, schema, owner);
+      }
+
+      async function send(instruction: TransactionInstruction, signer: SolanaSigner) {
+        await ensureChain();
+        const latest = await connection.getLatestBlockhash(commitment);
+        const transaction = new Transaction({ ...latest, feePayer: signer.publicKey }).add(
+          instruction
+        );
+        const signature = await signer.sendTransaction(transaction, connection);
+        const response = await connection.confirmTransaction({ ...latest, signature }, commitment);
+        if (response.value.err)
+          throw new Error(
+            `Solana transaction failed: ${signature}: ${JSON.stringify(response.value.err)}`
+          );
+        return { transaction: signature, slot: BigInt(response.context.slot) };
+      }
+
+      function buildTransferInstruction(
+        resource: string,
+        recipient: string,
+        input: SolanaKey,
+        opcode = 1
+      ) {
+        const signer = config.signer;
+        const schema = getSchema(resource);
+        const definition = config.resources[resource];
+        if (!signer) throw new Error('A signer is required for Solana writes');
+        if (!schema.keys || typeof definition === 'string' || !definition.transferable)
+          throw new Error(`Solana resource cannot be transferred: ${resource}`);
+        if (!Number.isInteger(opcode) || opcode < 0 || opcode > 255)
+          throw new Error('Invalid Solana transfer opcode');
+        const destination = new PublicKey(recipient);
+        const key = packKey(schema, input);
+        return new TransactionInstruction({
+          programId: program,
+          keys: [
+            { pubkey: signer.publicKey, isSigner: true, isWritable: true },
+            {
+              pubkey: keyedAddress(program, resource, signer.publicKey, key),
+              isSigner: false,
+              isWritable: true
+            },
+            {
+              pubkey: keyedAddress(program, resource, destination, key),
+              isSigner: false,
+              isWritable: true
+            },
+            { pubkey: SystemProgram.programId, isSigner: false, isWritable: false }
+          ],
+          data: Buffer.concat([Buffer.from([opcode]), key, destination.toBuffer()])
+        });
+      }
+
       return {
         deployment,
-        async write(resource: string, instructionData: Uint8Array) {
+        recordPda(resource: string, owner?: string, key?: SolanaKey) {
+          return accountFor(resource, owner === undefined ? undefined : new PublicKey(owner), key);
+        },
+        encodeKey(resource: string, key: SolanaKey) {
+          return packKey(getSchema(resource), key);
+        },
+        encodeRecord(resource: string, value: RecordValue) {
+          return packRecord(getSchema(resource), value);
+        },
+        buildTransferInstruction,
+        async transferResource(resource: string, recipient: string, key: SolanaKey, opcode = 1) {
+          const instruction = buildTransferInstruction(resource, recipient, key, opcode);
+          return send(instruction, config.signer!);
+        },
+        async write(resource: string, instructionData: Uint8Array, input?: SolanaKey) {
           const signer = config.signer;
           if (!signer) throw new Error('A signer is required for Solana writes');
-          await ensureChain();
           const schema = getSchema(resource);
-          const account = recordAddress(
-            program,
-            schema,
-            schema.global ? undefined : signer.publicKey
-          );
-          const latest = await connection.getLatestBlockhash(commitment);
-          const transaction = new Transaction({ ...latest, feePayer: signer.publicKey }).add(
+          const account = accountFor(resource, schema.global ? undefined : signer.publicKey, input);
+          return send(
             new TransactionInstruction({
               programId: program,
               keys: [
@@ -76,24 +156,15 @@ export function createClient(config: {
                 { pubkey: SystemProgram.programId, isSigner: false, isWritable: false }
               ],
               data: Buffer.from(instructionData)
-            })
+            }),
+            signer
           );
-          const signature = await signer.sendTransaction(transaction, connection);
-          const response = await connection.confirmTransaction(
-            { ...latest, signature },
-            commitment
-          );
-          if (response.value.err) throw new Error(`Solana transaction failed: ${signature}`);
-          return { transaction: signature, slot: BigInt(response.context.slot) };
         },
-        async readResource(resource: string, owner?: string) {
+        async readResource(resource: string, owner?: string, key?: SolanaKey) {
           await ensureChain();
           const schema = getSchema(resource);
-          const address = recordAddress(
-            program,
-            schema,
-            owner === undefined ? undefined : new PublicKey(owner)
-          );
+          const ownerKey = owner === undefined ? undefined : new PublicKey(owner);
+          const address = accountFor(resource, ownerKey, key);
           const account = await connection.getAccountInfo(address, commitment);
           if (
             account === null ||
@@ -102,11 +173,21 @@ export function createClient(config: {
             return null;
           if (!account.owner.equals(program))
             throw new Error('Solana resource account has the wrong owner');
-          return decodeRecord(schema, account.data);
+          return schema.keys
+            ? unpackAccount(schema, account.data, ownerKey!, packKey(schema, key!))
+            : decodeRecord(legacy.get(resource)!, account.data);
         },
-        query(resource: string, owner?: string) {
+        query(resource: string, owner?: string, input?: SolanaKey) {
           if (!index) throw new Error('An index URL is required to query indexed records');
-          return index.getRecord({ ...deployment, resource, owner });
+          const schema = schemas.get(resource);
+          if (!schema?.keys) {
+            if (input?.length) throw new Error(`Solana resource does not have keys: ${resource}`);
+            return index.getRecord({ ...deployment, resource, owner });
+          }
+          if (!owner || !input)
+            throw new Error(`Solana keyed resource requires its owner and key: ${resource}`);
+          const key = unpackKey(schema, packKey(schema, input));
+          return index.getRecord({ ...deployment, resource, owner, key });
         }
       };
     }

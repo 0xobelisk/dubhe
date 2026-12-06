@@ -133,3 +133,4 @@ export function structuredResourceSchemas(
     return { ...schema, limits: ordered };
   });
 }
+export { keyedRecordLayout, scalarWidths } from './layout';
