@@ -74,7 +74,7 @@ export interface DeploymentManifest {
 }
 
 export function schemaFingerprint(resources: Resources): string {
-  const schemas = resourceSchemas(resources).sort((a, b) =>
+  const schemas = resourceSchemas(resources, true).sort((a, b) =>
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0
   );
   // Field order is part of the event wire format.

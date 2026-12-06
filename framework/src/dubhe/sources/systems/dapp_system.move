@@ -274,6 +274,36 @@ public fun delete_field<DappKey: copy + drop>(
     dapp_service::delete_user_field<DappKey>(user_storage, key, field_name);
 }
 
+/// Move a complete keyed record between two users of this DApp in one transaction.
+/// The calling DApp supplies its record's field names and decides which resources can move.
+/// Only the sender's authorized writer can initiate the transfer and pays the write charge.
+public fun transfer_user_record<DappKey: copy + drop>(
+    _auth: DappKey,
+    from: &mut UserStorage,
+    target: &mut UserStorage,
+    key: vector<vector<u8>>,
+    field_names: vector<vector<u8>>,
+    ctx: &TxContext,
+) {
+    let dapp_key = type_info::get_type_name_string<DappKey>();
+    error::dapp_key_mismatch(dapp_service::user_storage_dapp_key(from) == dapp_key);
+    error::dapp_key_mismatch(dapp_service::user_storage_dapp_key(target) == dapp_key);
+    error::no_permission(dapp_service::is_write_authorized(from, ctx.sender(), ctx.epoch_timestamp_ms()));
+    error::user_debt_limit_exceeded(dapp_service::unsettled_count(from) < dapp_service::user_write_limit(from));
+    dapp_service::ensure_has_user_record<DappKey>(from, key);
+    dapp_service::ensure_has_not_user_record<DappKey>(target, key);
+    let mut values = vector[];
+    let mut i = 0;
+    while (i < field_names.length()) {
+        values.push_back(dapp_service::get_user_field<DappKey>(from, key, field_names[i]));
+        i = i + 1;
+    };
+    dapp_service::increment_write_count(from);
+    dapp_service::add_write_bytes(from, compute_values_bytes(&values));
+    dapp_service::delete_user_record<DappKey>(from, key, field_names);
+    dapp_service::set_user_record<DappKey>(target, key, field_names, values, false);
+}
+
 // ─── Reactive writes (cross-user writes via PermitMetadata) ────────────────────
 //
 // Reactive writes allow one participant to modify another participant's UserStorage

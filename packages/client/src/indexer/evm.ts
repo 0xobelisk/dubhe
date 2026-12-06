@@ -34,17 +34,21 @@ export function createEvmSource(config: {
     address: config.address
   });
   const rpc = typeof config.rpc === 'string' ? createEvmRpc(config.rpc) : config.rpc;
-  const schemas = resourceSchemas(config.resources);
+  const schemas = resourceSchemas(config.resources, true);
   const topics = new Map(
-    schemas.map((schema) => [
-      signatureHash(
-        signature(`DubheSet_${schema.name}`, [
-          ...(schema.global ? [] : ['address' as const]),
-          ...schema.fields.map(([, type]) => type)
-        ])
-      ),
-      schema
-    ])
+    schemas.flatMap((schema) => {
+      const keyTypes = schema.keys?.map(([, type]) => type) ?? [];
+      const prefix = [...(schema.global ? [] : ['address' as const]), ...keyTypes];
+      const set = signatureHash(
+        signature(`DubheSet_${schema.name}`, [...prefix, ...schema.fields.map(([, type]) => type)])
+      );
+      const del = signatureHash(signature(`DubheDelete_${schema.name}`, prefix));
+      const entries: [string, { schema: typeof schema; deleted: boolean }][] = [
+        [set, { schema, deleted: false }]
+      ];
+      if (schema.keys) entries.push([del, { schema, deleted: true }]);
+      return entries;
+    })
   );
   const blocksPerPoll = config.blocksPerPoll ?? 1000n;
   if (
@@ -82,22 +86,26 @@ export function createEvmSource(config: {
         }
       ]);
       const events: IndexedEvent[] = logs.map((log) => {
-        const schema = topics.get(log.topics[0]?.toLowerCase());
+        const matched = topics.get(log.topics[0]?.toLowerCase());
         if (
-          !schema ||
+          !matched ||
           log.removed ||
           normalizeAddress('evm', log.address) !== deployment.address ||
-          log.topics.length !== (schema.global ? 1 : 2)
+          log.topics.length !== (matched.schema.global ? 1 : 2)
         ) {
           throw new Error('EVM RPC returned an unexpected resource event');
         }
+        const { schema, deleted } = matched;
         const owner = schema.global
           ? undefined
           : (decodeWords(log.topics[1], ['address'])[0] as string);
-        const fields = decodeWords(
-          log.data,
-          schema.fields.map(([, type]) => type)
-        );
+        const keyTypes = schema.keys?.map(([, type]) => type) ?? [];
+        const args = decodeWords(log.data, [
+          ...keyTypes,
+          ...(deleted ? [] : schema.fields.map(([, type]) => type))
+        ]);
+        const key = schema.keys ? args.slice(0, keyTypes.length) : undefined;
+        const fields = args.slice(keyTypes.length);
         const index = Number(BigInt(log.logIndex));
         if (!Number.isSafeInteger(index) || index < 0) throw new Error('Invalid EVM log index');
         return {
@@ -106,10 +114,13 @@ export function createEvmSource(config: {
           height: BigInt(log.blockNumber),
           resource: schema.name,
           owner,
-          change: {
-            kind: 'set',
-            value: Object.fromEntries(schema.fields.map(([name], i) => [name, fields[i]]))
-          }
+          ...(key && { key }),
+          change: deleted
+            ? { kind: 'delete' }
+            : {
+                kind: 'set',
+                value: Object.fromEntries(schema.fields.map(([name], i) => [name, fields[i]]))
+              }
         };
       });
       events.sort((a, b) =>

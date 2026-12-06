@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import type * as SQLite from 'node:sqlite';
 import {
+  encodeRecordKey,
   normalizeAddress,
   normalizeDeployment,
   type Deployment,
@@ -19,6 +20,7 @@ export interface IndexedEvent {
   height: bigint;
   resource: string;
   owner?: string;
+  key?: RecordQuery['key'];
   change:
     | { kind: 'set'; value: RecordValue }
     | { kind: 'delete' }
@@ -41,7 +43,8 @@ function recordKey(query: RecordQuery) {
   return [
     ...deploymentKey(query),
     query.resource,
-    query.owner === undefined ? '' : normalizeAddress(query.chain, query.owner)
+    query.owner === undefined ? '' : normalizeAddress(query.chain, query.owner),
+    encodeRecordKey(query.key)
   ] as const;
 }
 
@@ -49,12 +52,21 @@ const createEvents = `
   CREATE TABLE IF NOT EXISTS events (
     chain TEXT, chain_id TEXT, deployment TEXT, event_id TEXT, event_index INTEGER,
     transaction_id TEXT NOT NULL, height TEXT NOT NULL, resource TEXT NOT NULL,
-    owner TEXT NOT NULL, change_json TEXT NOT NULL,
+    owner TEXT NOT NULL, change_json TEXT NOT NULL, record_key TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (chain, chain_id, deployment, event_id, event_index)
   ) STRICT;
 `;
 
-function upgradeEventIdentity(db: SQLite.DatabaseSync) {
+const createRecords = `
+  CREATE TABLE IF NOT EXISTS records (
+    chain TEXT, chain_id TEXT, deployment TEXT, resource TEXT, owner TEXT,
+    record_key TEXT NOT NULL DEFAULT '', value_json TEXT NOT NULL, transaction_id TEXT NOT NULL,
+    height TEXT NOT NULL, receipt_id TEXT,
+    PRIMARY KEY (chain, chain_id, deployment, resource, owner, record_key)
+  ) STRICT;
+`;
+
+function upgradeSchema(db: SQLite.DatabaseSync) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const events = db.prepare('PRAGMA table_info(events)').all();
@@ -62,16 +74,33 @@ function upgradeEventIdentity(db: SQLite.DatabaseSync) {
       db.exec(`
         ALTER TABLE events RENAME TO legacy_events;
         ${createEvents}
-        INSERT INTO events
+        INSERT INTO events (chain, chain_id, deployment, event_id, event_index,
+                            transaction_id, height, resource, owner, change_json)
         SELECT chain, chain_id, deployment, transaction_id, event_index,
                transaction_id, height, resource, owner, change_json
         FROM legacy_events;
         DROP TABLE legacy_events;
       `);
-    } else db.exec(createEvents);
+    } else {
+      db.exec(createEvents);
+      if (events.length && !events.some(({ name }) => name === 'record_key')) {
+        db.exec("ALTER TABLE events ADD COLUMN record_key TEXT NOT NULL DEFAULT ''");
+      }
+    }
     const records = db.prepare('PRAGMA table_info(records)').all();
     if (!records.some(({ name }) => name === 'receipt_id')) {
       db.exec('ALTER TABLE records ADD COLUMN receipt_id TEXT');
+    }
+    if (!records.some(({ name }) => name === 'record_key')) {
+      db.exec(`
+        ALTER TABLE records RENAME TO legacy_records;
+        ${createRecords}
+        INSERT INTO records (chain, chain_id, deployment, resource, owner,
+                             value_json, transaction_id, height, receipt_id)
+        SELECT chain, chain_id, deployment, resource, owner,
+               value_json, transaction_id, height, receipt_id FROM legacy_records;
+        DROP TABLE legacy_records;
+      `);
     }
     db.exec('COMMIT');
   } catch (error) {
@@ -92,14 +121,10 @@ export class MultiChainIndex {
         chain TEXT, chain_id TEXT, deployment TEXT, next_height TEXT NOT NULL,
         PRIMARY KEY (chain, chain_id, deployment)
       ) STRICT;
-      CREATE TABLE IF NOT EXISTS records (
-        chain TEXT, chain_id TEXT, deployment TEXT, resource TEXT, owner TEXT,
-        value_json TEXT NOT NULL, transaction_id TEXT NOT NULL, height TEXT NOT NULL, receipt_id TEXT,
-        PRIMARY KEY (chain, chain_id, deployment, resource, owner)
-      ) STRICT;
+      ${createRecords}
     `);
     try {
-      upgradeEventIdentity(this.db);
+      upgradeSchema(this.db);
     } catch (error) {
       this.db.close();
       throw error;
@@ -115,7 +140,7 @@ export class MultiChainIndex {
       .prepare(
         `
       SELECT value_json, transaction_id, height, receipt_id FROM records
-      WHERE chain = ? AND chain_id = ? AND deployment = ? AND resource = ? AND owner = ?
+      WHERE chain = ? AND chain_id = ? AND deployment = ? AND resource = ? AND owner = ? AND record_key = ?
     `
       )
       .get(...recordKey(query)) as
@@ -176,12 +201,14 @@ export class MultiChainIndex {
   }
 
   private apply(deployment: Deployment, event: IndexedEvent): number {
-    const query = { ...deployment, resource: event.resource, owner: event.owner };
+    const query = { ...deployment, resource: event.resource, owner: event.owner, key: event.key };
     const key = recordKey(query);
     const inserted = this.db
       .prepare(
         `
-      INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO events (chain, chain_id, deployment, event_id, event_index,
+                          transaction_id, height, resource, owner, change_json, record_key)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (chain, chain_id, deployment, event_id, event_index) DO NOTHING
     `
       )
@@ -193,7 +220,8 @@ export class MultiChainIndex {
         event.height.toString(),
         event.resource,
         key[4],
-        JSON.stringify(event.change)
+        JSON.stringify(event.change),
+        key[5]
       );
     if (inserted.changes === 0) return 0;
 
@@ -202,7 +230,7 @@ export class MultiChainIndex {
         .prepare(
           `
         DELETE FROM records
-        WHERE chain = ? AND chain_id = ? AND deployment = ? AND resource = ? AND owner = ?
+        WHERE chain = ? AND chain_id = ? AND deployment = ? AND resource = ? AND owner = ? AND record_key = ?
       `
         )
         .run(...key);
@@ -223,8 +251,10 @@ export class MultiChainIndex {
     this.db
       .prepare(
         `
-      INSERT INTO records VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (chain, chain_id, deployment, resource, owner) DO UPDATE SET
+      INSERT INTO records (chain, chain_id, deployment, resource, owner, record_key,
+                           value_json, transaction_id, height, receipt_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (chain, chain_id, deployment, resource, owner, record_key) DO UPDATE SET
         value_json = excluded.value_json, transaction_id = excluded.transaction_id,
         height = excluded.height, receipt_id = excluded.receipt_id
     `

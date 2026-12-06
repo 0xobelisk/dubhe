@@ -8,7 +8,7 @@ import {
   type Scalar,
   type ScalarValue
 } from '../indexed/types';
-import { decodeWords, encodeCall } from './abi';
+import { decodeWords, encodeCall, encodeWord } from './abi';
 import { createEvmRpc, quantity, type RpcRequest } from './rpc';
 
 export interface EvmTransaction {
@@ -45,8 +45,15 @@ export function createClient(config: {
 }) {
   if (!/^[1-9][0-9]*$/.test(config.chainId)) throw new Error('Invalid EVM chain ID');
   const rpc = typeof config.rpc === 'string' ? createEvmRpc(config.rpc) : config.rpc;
-  const schemas = resourceSchemas(config.resources);
+  const schemas = resourceSchemas(config.resources, true);
   const index = config.indexUrl ? createIndexClient(config.indexUrl) : undefined;
+  function keyTypes(resource: string, key: readonly ScalarValue[]) {
+    const schema = schemas.find((entry) => entry.name === resource);
+    if (!schema) throw new Error(`Unknown EVM resource: ${resource}`);
+    const types = schema.keys?.map(([, type]) => type) ?? [];
+    if (key.length !== types.length) throw new Error(`Unexpected key for EVM resource ${resource}`);
+    return { schema, types };
+  }
   const scope = (address: string): Deployment =>
     normalizeDeployment({ chain: 'evm', chainId: config.chainId, address });
 
@@ -98,16 +105,15 @@ export function createClient(config: {
             deployment.address
           );
         },
-        async readResource(resource: string, owner?: string) {
-          const schema = schemas.find((entry) => entry.name === resource);
-          if (!schema) throw new Error(`Unknown EVM resource: ${resource}`);
+        async readResource(resource: string, owner?: string, key: readonly ScalarValue[] = []) {
+          const { schema, types } = keyTypes(resource, key);
           if (schema.global === !!owner)
             throw new Error(`Unexpected owner for EVM resource ${resource}`);
           await ensureChain();
           const data = encodeCall(
             'get_' + resource,
-            owner ? ['address'] : [],
-            owner ? [owner] : []
+            [...(owner ? ['address' as const] : []), ...types],
+            [...(owner ? [owner] : []), ...key]
           );
           const result = await rpc<string>('eth_call', [
             { to: deployment.address, data },
@@ -121,9 +127,19 @@ export function createClient(config: {
             ? Object.fromEntries(schema.fields.map(([name], i) => [name, fields[i]]))
             : null;
         },
-        query(resource: string, owner?: string) {
+        query(resource: string, owner?: string, key?: readonly ScalarValue[]) {
           if (!index) throw new Error('An index URL is required to query indexed records');
-          return index.getRecord({ ...deployment, resource, owner });
+          if (key || schemas.some((schema) => schema.name === resource && schema.keys)) {
+            const input = key ?? [];
+            const { types } = keyTypes(resource, input);
+            key = types.length
+              ? decodeWords(
+                  '0x' + types.map((type, i) => encodeWord(type, input[i])).join(''),
+                  types
+                )
+              : undefined;
+          }
+          return index.getRecord({ ...deployment, resource, owner, key });
         }
       };
     }

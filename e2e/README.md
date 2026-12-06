@@ -18,7 +18,7 @@ forge create --root e2e/evm/counter src/Counter.sol:Counter \
   --rpc-url http://127.0.0.1:8545 --unlocked --from <anvil-account-address> --broadcast
 ```
 
-The EVM generator supports unkeyed user and global resources with unsigned integer, boolean or address fields. Generation rejects other config features before writing Solidity.
+The EVM generator supports user and global resources with unsigned integer, boolean or address fields, including ordered composite keys. Keyed user resources with `transferable: true` also get an internal transfer function. Generation rejects unsupported config features before writing Solidity.
 
 ## Sui + EVM Counter with one index
 
@@ -26,7 +26,7 @@ The EVM SDK is available at `@0xobelisk/client/evm`. It deploys compiled EVM byt
 
 `@0xobelisk/client/indexer` runs on Node 22.13+ and stores events, materialized records, and cursors in SQLite. Construct a `MultiChainIndex`, register your deployment using `createSuiSource` or `createEvmSource`, call `index.sync(source)` periodically to fetch one bounded page per source, and serve reads using `createIndexServer(index)`. Start each source at its deployment checkpoint or block. Queries specify the chain, chain ID, deployment address, resource and, for user resources, owner. Integer fields are returned as decimal strings on both chains.
 
-The indexer supports unkeyed user and global resources with the scalar types supported by the EVM generator. Sui ingestion uses gRPC checkpoints and the configured framework packages. EVM ingestion uses finalized blocks by default and the deployment's event logs. Confirmation-based polling is also available for networks without a finalized block tag. The existing GraphQL and gRPC Sui services remain separate entry points.
+The Sui and EVM index sources support both keyed and unkeyed resources using these scalar types. Sui ingestion uses gRPC checkpoints and the configured framework packages. EVM ingestion uses finalized blocks by default and the deployment's event logs. Confirmation-based polling is also available for networks without a finalized block tag. The existing GraphQL and gRPC Sui services remain separate entry points.
 
 To run the dual-chain regression, start a local `sui start --force-regenesis --with-faucet` and a local `anvil` in separate terminals. With Sui CLI and Foundry on PATH, run from the repository root:
 
@@ -64,6 +64,21 @@ reopens SQLite, and checks that each finalized event is applied once, that
 the value above JavaScript's safe integer range is preserved, and that the
 Anvil record and cursor remain independent. The test uses an Anvil-only
 balance and impersonation override for the local account.
+
+## Sui and EVM Guild inventory
+
+Run against the same local Sui RPC/faucet and Anvil setup as the Counter fixture:
+
+```sh
+DUBHE_GUILD_E2E=1 pnpm --filter dubhe-e2e-test test:integration tests/integration/guild-inventory.test.ts
+```
+
+Both contracts are generated from `e2e/guild-inventory.config.ts`. Two weapons
+share the same `u64` item ID in different seasons. The fixture repairs one,
+checks both owners, then transfers one weapon while SQLite is closed. The
+reopened index checks both sides of each transfer and replays the chain events
+from the initial cursor to verify idempotency. The record query takes the
+ordered key tuple `[season_id, item_id]` in addition to the owner.
 
 ## CosmWasm, Starknet and TON Counter
 

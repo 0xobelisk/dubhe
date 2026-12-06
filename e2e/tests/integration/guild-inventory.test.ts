@@ -1,0 +1,364 @@
+import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { bcs } from '@mysten/sui/bcs';
+import { Transaction } from '@mysten/sui/transactions';
+import { codegen, codegenEvm } from '@0xobelisk/sui-common';
+import { createClient as createEvmClient, createEvmRpc } from '@0xobelisk/client/evm';
+import { createDeploymentManifest, type DeploymentEntry } from '@0xobelisk/client/deployment';
+import {
+  createEvmSource,
+  createIndexClient,
+  createIndexServer,
+  createSuiSource,
+  MultiChainIndex,
+  readDeploymentManifest,
+  writeDeploymentManifest,
+  type EventSource
+} from '@0xobelisk/client/indexer';
+import { expect, it } from 'vitest';
+import { dubheConfig } from '../../guild-inventory.config';
+import { createdObject, localEndpoint, publishSuiApp } from './sui-local-app';
+import { sleep } from './setup';
+
+const root = path.resolve(__dirname, '../..');
+const resources = dubheConfig.resources!;
+const run = promisify(execFile);
+type Item = readonly [season: string, item: string];
+type Values = { durability: string; rarity: string };
+
+interface Fixture {
+  deployment: DeploymentEntry;
+  source: EventSource;
+  owner: string;
+  recipient: string;
+  mint(key: Item, durability: string, rarity: string): Promise<string>;
+  repair(key: Item, durability: string): Promise<string>;
+  transfer(key: Item): Promise<string>;
+  rejectNonOwner(key: Item): Promise<void>;
+  read(owner: string, key: Item): Promise<Values | Record<string, string | boolean> | null>;
+  query?(owner: string, key: Item): ReturnType<ReturnType<typeof createIndexClient>['getRecord']>;
+}
+
+async function prepareSui(dir: string): Promise<Fixture> {
+  const app = await publishSuiApp(
+    dir,
+    localEndpoint(process.env.DUBHE_SUI_RPC ?? 'http://127.0.0.1:9000'),
+    localEndpoint(process.env.DUBHE_SUI_FAUCET ?? 'http://127.0.0.1:9123'),
+    dubheConfig.name
+  );
+  const { deployment, call, sui, signer } = app;
+  const recipient = await app.newOwner();
+  const init = `${deployment.address}::user_storage_init::init_user_storage` as const;
+  const shared = [deployment.dappHubId, deployment.dappStorageId];
+  const from = createdObject(await call(init, shared), '::dapp_service::UserStorage');
+  const to = createdObject(await call(init, shared, recipient), '::dapp_service::UserStorage');
+  const target = (name: string) => `${deployment.address}::inventory::${name}` as const;
+  const prepare = (name: string, objects: string[], [season, item]: Item, args: string[]) => {
+    const tx = new Transaction();
+    tx.moveCall({
+      target: target(name),
+      arguments: [
+        ...objects.map((id) => tx.object(id)),
+        tx.pure.u32(Number(season)),
+        tx.pure.u64(item),
+        ...args.map((value, i) =>
+          i === 0 ? tx.pure.u32(Number(value)) : tx.pure.u8(Number(value))
+        )
+      ]
+    });
+    return tx;
+  };
+  const send = async (name: string, objects: string[], key: Item, ...args: string[]) => {
+    const res = await sui.signAndExecuteTransaction({
+      transaction: prepare(name, objects, key, args),
+      signer,
+      options: { showEffects: true }
+    });
+    expect(res.effects?.status.status, JSON.stringify(res.effects?.status)).toBe('success');
+    await sui.waitForTransaction({ digest: res.digest });
+    return res.digest;
+  };
+  return {
+    deployment,
+    source: createSuiSource({
+      client: app.grpc,
+      chainId: deployment.chainId,
+      packageId: deployment.address,
+      frameworkPackageIds: deployment.frameworkPackageIds,
+      resources,
+      fromCheckpoint: BigInt(deployment.startHeight),
+      checkpointsPerPoll: 64
+    }),
+    owner: app.address,
+    recipient: recipient.toSuiAddress(),
+    mint: (key, durability, rarity) => send('mint', [from], key, durability, rarity),
+    repair: (key, durability) => send('repair', [from], key, durability),
+    transfer: (key) => send('transfer_weapon', [from, to], key),
+    async rejectNonOwner(key) {
+      const result = await sui.devInspectTransactionBlock({
+        sender: recipient.toSuiAddress(),
+        transactionBlock: prepare('transfer_weapon', [from, to], key, [])
+      });
+      expect(result.effects.status.status).toBe('failure');
+    },
+    async read(owner, key) {
+      const result = await sui.devInspectTransactionBlock({
+        sender: owner,
+        transactionBlock: prepare('read', [owner === app.address ? from : to], key, [])
+      });
+      expect(result.effects.status.status, JSON.stringify(result.effects.status)).toBe('success');
+      const [present, durability, rarity] = result.results?.[0]?.returnValues ?? [];
+      return bcs.bool().parse(Uint8Array.from(present[0]))
+        ? {
+            durability: bcs.u32().parse(Uint8Array.from(durability[0])).toString(),
+            rarity: bcs.u8().parse(Uint8Array.from(rarity[0])).toString()
+          }
+        : null;
+    }
+  };
+}
+
+async function prepareEvm(dir: string, indexUrl: string): Promise<Fixture> {
+  const project = path.join(dir, 'evm', dubheConfig.name);
+  const compiler = process.env.DUBHE_SOLC_BIN ? ['--use', process.env.DUBHE_SOLC_BIN] : [];
+  await run(process.env.DUBHE_FORGE_BIN ?? 'forge', ['build', '--root', project, ...compiler], {
+    timeout: 120_000
+  });
+  const artifact = JSON.parse(
+    await readFile(path.join(project, 'out/GuildInventory.sol/GuildInventory.json'), 'utf8')
+  );
+  const rpc = createEvmRpc(localEndpoint(process.env.DUBHE_EVM_RPC ?? 'http://127.0.0.1:8545'));
+  const [owner, recipient] = await rpc<string[]>('eth_accounts');
+  const chainId = BigInt(await rpc<string>('eth_chainId')).toString();
+  const client = createEvmClient({
+    chainId,
+    rpc,
+    resources,
+    indexUrl,
+    signer: { address: owner, sendTransaction: (tx) => rpc<string>('eth_sendTransaction', [tx]) }
+  });
+  const result = await client.deploy(artifact.bytecode.object);
+  const address = result.deployment.address;
+  const contract = client.contract(address);
+  const recipientContract = createEvmClient({
+    chainId,
+    rpc,
+    resources,
+    signer: {
+      address: recipient,
+      sendTransaction: (tx) => rpc<string>('eth_sendTransaction', [tx])
+    }
+  }).contract(address);
+  return {
+    deployment: {
+      chain: 'evm',
+      chainId,
+      address,
+      transaction: result.transaction,
+      startHeight: result.block.toString()
+    },
+    source: createEvmSource({
+      rpc,
+      chainId,
+      address,
+      fromBlock: result.block,
+      resources,
+      confirmations: 0n
+    }),
+    owner,
+    recipient,
+    mint: async (key, durability, rarity) =>
+      (
+        await contract.write({
+          name: 'mint',
+          inputs: ['u32', 'u64', 'u32', 'u8'],
+          args: [...key, durability, rarity]
+        })
+      ).transactionHash,
+    repair: async (key, durability) =>
+      (
+        await contract.write({
+          name: 'repair',
+          inputs: ['u32', 'u64', 'u32'],
+          args: [...key, durability]
+        })
+      ).transactionHash,
+    transfer: async (key) =>
+      (
+        await contract.write({
+          name: 'transferWeapon',
+          inputs: ['address', 'u32', 'u64'],
+          args: [recipient, ...key]
+        })
+      ).transactionHash,
+    async rejectNonOwner(key) {
+      await expect(
+        recipientContract.write({
+          name: 'transferWeapon',
+          inputs: ['address', 'u32', 'u64'],
+          args: [owner, ...key]
+        })
+      ).rejects.toThrow(/revert/);
+    },
+    read: (owner, key) => contract.readResource('weapon', owner, key),
+    query: (owner, key) => contract.query('weapon', owner, key)
+  };
+}
+
+it.runIf(process.env.DUBHE_GUILD_E2E === '1')(
+  'updates and transfers exactly one keyed Guild weapon on Sui and EVM and replays without duplicating it',
+  async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'dubhe-guild-'));
+    const db = path.join(dir, 'index.sqlite');
+    let index: MultiChainIndex | undefined = new MultiChainIndex(db);
+    const server = createIndexServer({ getRecord: (query) => index?.getRecord(query) ?? null });
+    try {
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const socket = server.address();
+      if (!socket || typeof socket === 'string') throw new Error('Index did not bind');
+      const indexUrl = `http://127.0.0.1:${socket.port}/record`;
+      const query = createIndexClient(indexUrl);
+      const app = dubheConfig.name;
+      await Promise.all([
+        cp(path.join(root, '../framework/src/dubhe'), path.join(dir, 'src/dubhe'), {
+          recursive: true
+        }),
+        cp(path.join(root, 'src', app), path.join(dir, 'src', app), { recursive: true }),
+        cp(path.join(root, 'evm', app), path.join(dir, 'evm', app), { recursive: true })
+      ]);
+      await codegen(dir, dubheConfig, 'localnet');
+      await codegenEvm(dir, dubheConfig);
+      const fixtures = [await prepareSui(dir), await prepareEvm(dir, indexUrl)];
+      const entries = fixtures.map((f) => f.deployment);
+      const file = path.join(dir, 'dubhe.deployments.json');
+      await writeDeploymentManifest(file, createDeploymentManifest(app, resources, entries));
+      expect((await readDeploymentManifest(file)).deployments).toEqual(entries);
+      const first = ['7', '9007199254740993'] as const;
+      const other = ['8', first[1]] as const;
+      const projected = (f: Fixture, owner: string, key: Item) =>
+        query.getRecord({ ...f.deployment, resource: 'weapon', owner, key });
+      const assertRecord = async (
+        f: Fixture,
+        owner: string,
+        key: Item,
+        expected: Values | null
+      ) => {
+        expect(await f.read(owner, key)).toEqual(expected);
+        const record = await projected(f, owner, key);
+        expect(record?.value ?? null).toEqual(expected);
+        if (f.query) expect(await f.query(owner, key)).toEqual(record);
+      };
+      const sync = async (fixture: Fixture, expected: number) => {
+        let count = 0;
+        for (let attempt = 0; attempt < 80; attempt++) {
+          const result = await index!.sync(fixture.source);
+          count += result.indexed;
+          if (count >= expected) {
+            expect(count).toBe(expected);
+            return;
+          }
+          await sleep(200);
+        }
+        throw new Error(`${fixture.deployment.chain} indexed ${count}/${expected} events`);
+      };
+      const transfers = new Map<Fixture, string>();
+      for (const [i, f] of fixtures.entries()) {
+        await f.mint(first, '29', '4');
+        await f.mint(other, (55 + i).toString(), '2');
+        await f.repair(first, (90 + i).toString());
+        await sync(f, 3);
+        await assertRecord(f, f.owner, first, { durability: (90 + i).toString(), rarity: '4' });
+        await assertRecord(f, f.owner, other, { durability: (55 + i).toString(), rarity: '2' });
+        await assertRecord(f, f.recipient, first, null);
+        await f.rejectNonOwner(first);
+        expect(
+          await query.getRecord({ ...f.deployment, resource: 'weapon', owner: f.owner })
+        ).toBeNull();
+      }
+
+      index.close();
+      index = undefined;
+      for (const f of fixtures) transfers.set(f, await f.transfer(first));
+      index = new MultiChainIndex(db);
+      for (const [i, f] of fixtures.entries()) {
+        await sync(f, 2);
+        expect((await index.sync(f.source)).indexed).toBe(0);
+        await assertRecord(f, f.owner, first, null);
+        await assertRecord(f, f.recipient, first, { durability: (90 + i).toString(), rarity: '4' });
+        await assertRecord(f, f.owner, other, { durability: (55 + i).toString(), rarity: '2' });
+        await assertRecord(f, f.recipient, other, null);
+        expect((await projected(f, f.recipient, first))?.transaction).toBe(transfers.get(f));
+      }
+
+      // Rewind only the cursor to model replay of already committed native events.
+      index.close();
+      index = undefined;
+      const { DatabaseSync } = createRequire(import.meta.url)(
+        'node:sqlite'
+      ) as typeof import('node:sqlite');
+      const sqlite = new DatabaseSync(db);
+      try {
+        const events = sqlite.prepare(
+          'SELECT record_key, change_json FROM events WHERE chain = ? AND transaction_id = ? ORDER BY event_index'
+        );
+        for (const f of fixtures) {
+          expect(events.all(f.deployment.chain, transfers.get(f)!)).toEqual([
+            { record_key: JSON.stringify(first), change_json: JSON.stringify({ kind: 'delete' }) },
+            {
+              record_key: JSON.stringify(first),
+              change_json: expect.stringContaining('"kind":"set"')
+            }
+          ]);
+          sqlite
+            .prepare(
+              'UPDATE cursors SET next_height = ? WHERE chain = ? AND chain_id = ? AND deployment = ?'
+            )
+            .run(
+              f.deployment.startHeight,
+              f.deployment.chain,
+              f.deployment.chainId,
+              f.deployment.address
+            );
+        }
+      } finally {
+        sqlite.close();
+      }
+      index = new MultiChainIndex(db);
+      for (const [i, f] of fixtures.entries()) {
+        let reachedTransfer = false;
+        const replay: EventSource = {
+          ...f.source,
+          async poll(cursor) {
+            const page = await f.source.poll(cursor);
+            reachedTransfer ||= page.events.some((event) => event.transaction === transfers.get(f));
+            return page;
+          }
+        };
+        for (let page = 0; page < 80 && !reachedTransfer; page++) {
+          const result = await index.sync(replay);
+          expect(result.indexed).toBe(0);
+          if (!result.progressed) break;
+        }
+        expect(reachedTransfer).toBe(true);
+        await assertRecord(f, f.owner, first, null);
+        await assertRecord(f, f.recipient, first, { durability: (90 + i).toString(), rarity: '4' });
+        console.info(
+          `${f.deployment.chain} Guild transfer ${transfers.get(
+            f
+          )} replayed with zero duplicate events`
+        );
+      }
+    } finally {
+      index?.close();
+      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  480_000
+);

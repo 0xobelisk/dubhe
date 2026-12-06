@@ -19,6 +19,86 @@ function validateIdentifier(name: string, location: string): void {
   }
 }
 
+function renderKeyedResource(
+  name: string,
+  definition: Component,
+  fields: { name: string; type: string }[]
+) {
+  const keys = (definition.keys ?? []).map((key) =>
+    fields.find(({ name }) => name === `field_${key}`)
+  );
+  if (
+    keys.some((key) => !key) ||
+    new Set(keys).size !== keys.length ||
+    keys.length === fields.length
+  ) {
+    throw new Error(`EVM: invalid resource keys at resources.${name}`);
+  }
+  const keyFields = keys as typeof fields;
+  const values = fields.filter((field) => !keyFields.includes(field));
+  const struct = `Resource_${name}`;
+  const params = (list: typeof fields) =>
+    list.map(({ name, type }) => `${type} ${name}`).join(', ');
+  const args = (list: typeof fields) => list.map(({ name }) => name).join(', ');
+  const keyParams = params(keyFields);
+  const keyArgs = args(keyFields);
+  const valueArgs = args(values);
+  const ownerParam = definition.global ? '' : 'address owner, ';
+  const eventOwner = definition.global ? '' : 'address indexed owner, ';
+  const ownerStorage = definition.global ? '' : '[owner]';
+  const senderStorage = definition.global ? '' : '[msg.sender]';
+  const senderEvent = definition.global ? '' : 'msg.sender, ';
+  const keyHash = `keccak256(abi.encode(${keyArgs}))`;
+  const sender = `store_${name}${senderStorage}[id]`;
+  const recipient = `store_${name}[recipient][id]`;
+  return `    struct ${struct} {
+        bool present;
+${values.map(({ name, type }) => `        ${type} ${name};`).join('\n')}
+    }
+
+    ${
+      definition.global
+        ? `mapping(bytes32 => ${struct})`
+        : `mapping(address => mapping(bytes32 => ${struct}))`
+    } private store_${name};
+    event DubheSet_${name}(${eventOwner}${keyParams}, ${params(values)});
+    event DubheDelete_${name}(${eventOwner}${keyParams});
+
+    function get_${name}(${ownerParam}${keyParams}) public view returns (${struct} memory) {
+        return store_${name}${ownerStorage}[${keyHash}];
+    }
+
+    function _set_${name}(${keyParams}, ${params(values)}) internal {
+        bytes32 id = ${keyHash};
+        ${sender} = ${struct}(true, ${valueArgs});
+        emit DubheSet_${name}(${senderEvent}${keyArgs}, ${valueArgs});
+    }
+
+    function _delete_${name}(${keyParams}) internal {
+        bytes32 id = ${keyHash};
+        require(${sender}.present, "Missing ${name}");
+        delete ${sender};
+        emit DubheDelete_${name}(${senderEvent}${keyArgs});
+    }${
+      definition.transferable
+        ? `
+
+    function _transfer_${name}(address recipient, ${keyParams}) internal {
+        require(recipient != address(0) && recipient != msg.sender, "Invalid recipient");
+        bytes32 id = ${keyHash};
+        ${struct} memory record = ${sender};
+        require(record.present && !${recipient}.present, "Cannot transfer ${name}");
+        delete ${sender};
+        ${recipient} = record;
+        emit DubheDelete_${name}(msg.sender, ${keyArgs});
+        emit DubheSet_${name}(recipient, ${keyArgs}, ${values
+            .map(({ name }) => `record.${name}`)
+            .join(', ')});
+    }`
+        : ''
+    }`;
+}
+
 function renderResource(
   name: string,
   resource: NonNullable<DubheConfig['resources']>[string]
@@ -28,11 +108,10 @@ function renderResource(
     typeof resource === 'string' ? { fields: { value: resource } } : resource;
 
   if (
-    definition.keys?.length ||
     definition.offchain ||
     definition.reactive ||
     definition.fungible ||
-    definition.transferable ||
+    (definition.transferable && (definition.global || !definition.keys?.length)) ||
     definition.listable
   ) {
     throw new Error(`EVM: resource "${name}" uses unsupported keys or storage annotations`);
@@ -46,6 +125,7 @@ function renderResource(
     return { name: `field_${field}`, type: solidityType };
   });
   if (fields.length === 0) throw new Error(`EVM: resource "${name}" must have at least one field`);
+  if (definition.keys?.length) return renderKeyedResource(name, definition, fields);
 
   const struct = `Resource_${name}`;
   const storage = definition.global

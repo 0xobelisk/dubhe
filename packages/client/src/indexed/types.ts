@@ -40,6 +40,8 @@ export interface RecordQuery extends Deployment {
   resource: string;
   /** Omit for global resources. */
   owner?: string;
+  /** Ordered resource key fields. Omit for unkeyed resources. */
+  key?: readonly ScalarValue[];
 }
 
 export interface IndexedRecord {
@@ -136,19 +138,41 @@ const scalars: ReadonlySet<string> = new Set([
   'address'
 ]);
 
-export function resourceSchemas(resources: Resources) {
+export function resourceSchemas(resources: Resources, allowKeys = false) {
   return Object.entries(resources).map(([name, definition]) => {
     const resource =
       typeof definition === 'string' ? { fields: { value: definition } } : definition;
     const fields = Object.entries(resource.fields);
+    const keys = resource.keys ?? [];
     if (
       !/^[A-Za-z_][A-Za-z_0-9]*$/.test(name) ||
-      resource.keys?.length ||
+      (!allowKeys && keys.length > 0) ||
+      new Set(keys).size !== keys.length ||
+      keys.some((key) => !Object.prototype.hasOwnProperty.call(resource.fields, key)) ||
       !fields.length ||
+      fields.length === keys.length ||
       fields.some(([field, type]) => !/^[A-Za-z_][A-Za-z_0-9]*$/.test(field) || !scalars.has(type))
     ) {
       throw new Error(`Unsupported indexed resource: ${name}`);
     }
-    return { name, fields: fields as [string, Scalar][], global: resource.global === true };
+    return {
+      name,
+      fields: fields.filter(([field]) => !keys.includes(field)) as [string, Scalar][],
+      global: resource.global === true,
+      ...(keys.length
+        ? { keys: keys.map((key): [string, Scalar] => [key, resource.fields[key] as Scalar]) }
+        : {})
+    };
   });
+}
+
+export function encodeRecordKey(key?: readonly ScalarValue[]): string {
+  if (key === undefined) return '';
+  if (
+    !Array.isArray(key) ||
+    !key.length ||
+    key.some((part) => typeof part !== 'boolean' && (typeof part !== 'string' || part === ''))
+  )
+    throw new Error('Invalid indexed record key');
+  return JSON.stringify(key);
 }

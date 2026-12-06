@@ -71,7 +71,9 @@ export function createSuiSource(config: {
     address: config.packageId
   });
   const frameworks = new Set(config.frameworkPackageIds.map((id) => normalizeAddress('sui', id)));
-  const schemas = new Map(resourceSchemas(config.resources).map((schema) => [schema.name, schema]));
+  const schemas = new Map(
+    resourceSchemas(config.resources, true).map((schema) => [schema.name, schema])
+  );
   const app = deployment.address.slice(2) + '::dapp_key::DappKey';
   const batch = config.checkpointsPerPoll ?? 10;
   if (
@@ -125,7 +127,9 @@ export function createSuiSource(config: {
             const resource = utf8.decode(Uint8Array.from(payload.key[0]));
             const schema = schemas.get(resource);
             if (!schema) continue;
-            if (payload.key.length !== 1) throw new Error(`Unsupported Sui key for ${resource}`);
+            if (payload.key.length !== 1 + (schema.keys?.length ?? 0))
+              throw new Error(`Sui key count mismatch for ${resource}`);
+            const key = schema.keys?.map(([, type], i) => decode(type, payload.key[i + 1]));
             const owner = schema.global ? undefined : normalizeAddress('sui', payload.owner);
 
             let change: IndexedEvent['change'];
@@ -160,6 +164,7 @@ export function createSuiSource(config: {
               index,
               height: sequenceNumber,
               owner,
+              ...(key && { key }),
               resource,
               change
             });
