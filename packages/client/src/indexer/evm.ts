@@ -1,10 +1,13 @@
 import { decodeWords, signature, signatureHash } from '../evm/abi';
+import { abiType, decodePayload } from '../evm/structured-abi';
 import { createEvmRpc, quantity, type RpcRequest } from '../evm/rpc';
 import {
   normalizeAddress,
   normalizeDeployment,
-  resourceSchemas,
-  type Resources
+  structuredResourceSchemas,
+  type Resources,
+  type ScalarValue,
+  type Structs
 } from '../indexed/types';
 import type { EventSource, IndexedEvent } from './store';
 
@@ -24,6 +27,7 @@ export function createEvmSource(config: {
   address: string;
   fromBlock: bigint;
   resources: Resources;
+  structs?: Structs;
   /** Supply confirmations instead of a finalized block tag for chains that lack it. */
   confirmations?: bigint;
   blocksPerPoll?: bigint;
@@ -34,13 +38,15 @@ export function createEvmSource(config: {
     address: config.address
   });
   const rpc = typeof config.rpc === 'string' ? createEvmRpc(config.rpc) : config.rpc;
-  const schemas = resourceSchemas(config.resources, true);
+  const schemas = structuredResourceSchemas(config.resources, config.structs);
   const topics = new Map(
     schemas.flatMap((schema) => {
       const keyTypes = schema.keys?.map(([, type]) => type) ?? [];
       const prefix = [...(schema.global ? [] : ['address' as const]), ...keyTypes];
       const set = signatureHash(
-        signature(`DubheSet_${schema.name}`, [...prefix, ...schema.fields.map(([, type]) => type)])
+        `DubheSet_${schema.name}(${[...prefix, ...schema.fields.map(([, type]) => type)]
+          .map(abiType)
+          .join(',')})`
       );
       const del = signatureHash(signature(`DubheDelete_${schema.name}`, prefix));
       const entries: [string, { schema: typeof schema; deleted: boolean }][] = [
@@ -100,11 +106,11 @@ export function createEvmSource(config: {
           ? undefined
           : (decodeWords(log.topics[1], ['address'])[0] as string);
         const keyTypes = schema.keys?.map(([, type]) => type) ?? [];
-        const args = decodeWords(log.data, [
+        const args = decodePayload(log.data, [
           ...keyTypes,
           ...(deleted ? [] : schema.fields.map(([, type]) => type))
         ]);
-        const key = schema.keys ? args.slice(0, keyTypes.length) : undefined;
+        const key = schema.keys ? (args.slice(0, keyTypes.length) as ScalarValue[]) : undefined;
         const fields = args.slice(keyTypes.length);
         const index = Number(BigInt(log.logIndex));
         if (!Number.isSafeInteger(index) || index < 0) throw new Error('Invalid EVM log index');

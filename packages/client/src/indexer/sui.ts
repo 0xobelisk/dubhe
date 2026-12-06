@@ -1,11 +1,14 @@
-import { bcs } from '@mysten/sui-v2/bcs';
+import { bcs, BcsType } from '@mysten/sui-v2/bcs';
 import type { SuiGrpcClient } from '@mysten/sui-v2/grpc';
 import {
   normalizeAddress,
   normalizeDeployment,
-  resourceSchemas,
+  structuredResourceSchemas,
+  type FieldType,
+  type FieldValue,
   type Resources,
-  type Scalar
+  type Scalar,
+  type Structs
 } from '../indexed/types';
 import type { EventSource, IndexedEvent } from './store';
 
@@ -49,11 +52,48 @@ const numberParsers = {
 };
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
-function decode(type: Scalar, bytes: number[]) {
+function decodeScalar(type: Scalar, bytes: number[]) {
   const value = Uint8Array.from(bytes);
   if (type === 'bool') return bcs.bool().parse(value);
   if (type === 'address') return normalizeAddress('sui', bcs.Address.parse(value));
   return numberParsers[type].parse(value).toString();
+}
+
+// BCS passes the same reader into nested codecs, so nested structs consume their
+// own fields without copying buffers or resetting offsets between siblings.
+type Reader = Parameters<ReturnType<typeof bcs.u8>['read']>[0] & {
+  readBytes(length: number): Uint8Array;
+  readULEB(): number;
+};
+
+function readField(type: FieldType, reader: Reader): FieldValue {
+  if (typeof type === 'object') {
+    return Object.fromEntries(type.fields.map(([field, kind]) => [field, readField(kind, reader)]));
+  }
+  if (type === 'String') {
+    const text = utf8.decode(reader.readBytes(reader.readULEB()));
+    if (/[^\x00-\x7f]/u.test(text)) throw new Error('Invalid Move ASCII string');
+    return text;
+  }
+  if (type === 'vector<u32>') {
+    const count = reader.readULEB();
+    const elements: string[] = [];
+    for (let i = 0; i < count; i++) elements.push(numberParsers.u32.read(reader).toString());
+    return elements;
+  }
+  if (type === 'address') return normalizeAddress('sui', bcs.Address.read(reader));
+  if (type === 'bool') return bcs.bool().read(reader);
+  return numberParsers[type].read(reader).toString();
+}
+
+function decode(type: FieldType, bytes: number[]) {
+  return new BcsType({
+    name: 'Dubhe field',
+    read: (reader: Reader) => readField(type, reader),
+    write: () => {
+      throw new Error('Only decoding is supported');
+    }
+  }).parse(Uint8Array.from(bytes));
 }
 
 export function createSuiSource(config: {
@@ -63,6 +103,7 @@ export function createSuiSource(config: {
   frameworkPackageIds: readonly string[];
   fromCheckpoint: bigint;
   resources: Resources;
+  structs?: Structs;
   checkpointsPerPoll?: number;
 }): EventSource {
   const deployment = normalizeDeployment({
@@ -72,7 +113,10 @@ export function createSuiSource(config: {
   });
   const frameworks = new Set(config.frameworkPackageIds.map((id) => normalizeAddress('sui', id)));
   const schemas = new Map(
-    resourceSchemas(config.resources, true).map((schema) => [schema.name, schema])
+    structuredResourceSchemas(config.resources, config.structs).map((schema) => [
+      schema.name,
+      schema
+    ])
   );
   const app = deployment.address.slice(2) + '::dapp_key::DappKey';
   const batch = config.checkpointsPerPoll ?? 10;
@@ -129,7 +173,7 @@ export function createSuiSource(config: {
             if (!schema) continue;
             if (payload.key.length !== 1 + (schema.keys?.length ?? 0))
               throw new Error(`Sui key count mismatch for ${resource}`);
-            const key = schema.keys?.map(([, type], i) => decode(type, payload.key[i + 1]));
+            const key = schema.keys?.map(([, type], i) => decodeScalar(type, payload.key[i + 1]));
             const owner = schema.global ? undefined : normalizeAddress('sui', payload.owner);
 
             let change: IndexedEvent['change'];

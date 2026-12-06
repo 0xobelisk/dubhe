@@ -9,3 +9,4 @@ export { codegenNear } from './near';
 export { codegenAptos } from './aptos';
 export { codegenStellar } from './stellar';
 export { codegenCosmWasm, codegenStarknet, codegenTon } from './counter-targets';
+export { structModule, validateStructs } from './structs';

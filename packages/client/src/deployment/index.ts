@@ -4,7 +4,8 @@ import {
   isChain,
   normalizeAddress,
   normalizeDeployment,
-  resourceSchemas,
+  structuredResourceSchemas,
+  type Structs,
   type Chain,
   type Deployment,
   type Resources
@@ -73,8 +74,8 @@ export interface DeploymentManifest {
   deployments: DeploymentEntry[];
 }
 
-export function schemaFingerprint(resources: Resources): string {
-  const schemas = resourceSchemas(resources, true).sort((a, b) =>
+export function schemaFingerprint(resources: Resources, structs?: Structs): string {
+  const schemas = structuredResourceSchemas(resources, structs).sort((a, b) =>
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0
   );
   // Field order is part of the event wire format.
@@ -84,12 +85,13 @@ export function schemaFingerprint(resources: Resources): string {
 export function createDeploymentManifest(
   project: string,
   resources: Resources,
-  deployments: readonly DeploymentEntry[] = []
+  deployments: readonly DeploymentEntry[] = [],
+  structs?: Structs
 ): DeploymentManifest {
   return parseDeploymentManifest({
     version: 1,
     project,
-    schemaHash: schemaFingerprint(resources),
+    schemaHash: schemaFingerprint(resources, structs),
     deployments
   });
 }
@@ -160,9 +162,13 @@ export function parseDeploymentManifest(input: unknown): DeploymentManifest {
 export function assertDeploymentSchema(
   manifest: DeploymentManifest,
   project: string,
-  resources: Resources
+  resources: Resources,
+  structs?: Structs
 ) {
-  if (manifest.project !== project || manifest.schemaHash !== schemaFingerprint(resources)) {
+  if (
+    manifest.project !== project ||
+    manifest.schemaHash !== schemaFingerprint(resources, structs)
+  ) {
     throw new Error('Deployment manifest does not match the Dubhe project schema');
   }
 }

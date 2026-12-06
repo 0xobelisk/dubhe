@@ -1,5 +1,6 @@
 import chalk from 'chalk';
 import { DubheConfig, Component } from './types';
+import { validateStructs } from './structs';
 
 const warn = (msg: string) =>
   console.warn(chalk.yellow('[dubhe codegen]') + chalk.yellow(' WARNING: ') + msg);
@@ -25,6 +26,7 @@ export function validateConfigErrors(config: DubheConfig): void {
  *   - fungible: true + listable: true  (valid but requires special list with amount param)
  */
 export function validateConfig(config: DubheConfig, emitWarnings = true): void {
+  validateStructs(config);
   const resources = config.resources ?? {};
   const objects = config.objects ?? {};
   const permits = config.permits ?? {};

@@ -2,13 +2,15 @@ import { createIndexClient } from '../indexed/client';
 import {
   normalizeAddress,
   normalizeDeployment,
-  resourceSchemas,
+  structuredResourceSchemas,
   type Deployment,
   type Resources,
-  type Scalar,
+  type RecordValue,
+  type Structs,
   type ScalarValue
 } from '../indexed/types';
 import { decodeWords, encodeCall, encodeWord } from './abi';
+import { decodePayload, encodeStructuredCall, type AbiArgument } from './structured-abi';
 import { createEvmRpc, quantity, type RpcRequest } from './rpc';
 
 export interface EvmTransaction {
@@ -32,20 +34,21 @@ interface Receipt {
 
 type Method = {
   name: string;
-  inputs?: readonly Scalar[];
-  args?: readonly (ScalarValue | bigint)[];
+  inputs?: readonly string[];
+  args?: readonly AbiArgument[];
 };
 
 export function createClient(config: {
   chainId: string;
   rpc: string | RpcRequest;
   resources: Resources;
+  structs?: Structs;
   signer?: EvmSigner;
   indexUrl?: string;
 }) {
   if (!/^[1-9][0-9]*$/.test(config.chainId)) throw new Error('Invalid EVM chain ID');
   const rpc = typeof config.rpc === 'string' ? createEvmRpc(config.rpc) : config.rpc;
-  const schemas = resourceSchemas(config.resources, true);
+  const schemas = structuredResourceSchemas(config.resources, config.structs);
   const index = config.indexUrl ? createIndexClient(config.indexUrl) : undefined;
   function keyTypes(resource: string, key: readonly ScalarValue[]) {
     const schema = schemas.find((entry) => entry.name === resource);
@@ -101,7 +104,7 @@ export function createClient(config: {
         deployment,
         write(method: Method) {
           return send(
-            encodeCall(method.name, method.inputs ?? [], method.args ?? []),
+            encodeStructuredCall(method.name, method.inputs ?? [], method.args ?? []),
             deployment.address
           );
         },
@@ -119,13 +122,11 @@ export function createClient(config: {
             { to: deployment.address, data },
             'latest'
           ]);
-          const [present, ...fields] = decodeWords(result, [
-            'bool',
-            ...schema.fields.map(([, type]) => type)
-          ]);
-          return present
-            ? Object.fromEntries(schema.fields.map(([name], i) => [name, fields[i]]))
-            : null;
+          const [record] = decodePayload(result, [
+            { fields: [['present', 'bool'], ...schema.fields] }
+          ]) as [RecordValue];
+          const { present, ...fields } = record;
+          return present ? fields : null;
         },
         query(resource: string, owner?: string, key?: readonly ScalarValue[]) {
           if (!index) throw new Error('An index URL is required to query indexed records');

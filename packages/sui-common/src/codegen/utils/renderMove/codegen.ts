@@ -10,6 +10,7 @@ import { generateInitTest } from './generateInitTest';
 import { generateGenesis } from './generateGenesis';
 import { generateEnums } from './generateEnums';
 import { generateResources } from './generateResources';
+import { generateStructs } from './generateStructs';
 import { generateObjects } from './generateObjects';
 import { generatePermits } from './generatePermits';
 import { generateScenes } from './generateScenes';
@@ -72,6 +73,7 @@ export async function codegen(
 
   const resourcesPath = path.join(projectDir, 'sources', 'codegen', 'resources');
   await generateResources(config, resourcesPath);
+  await generateStructs(config, path.join(projectDir, 'sources', 'codegen', 'structs'));
 
   const objectsPath = path.join(projectDir, 'sources', 'codegen', 'objects');
   await generateObjects(config, objectsPath);

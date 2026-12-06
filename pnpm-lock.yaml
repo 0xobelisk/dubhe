@@ -512,6 +512,9 @@ importers:
 
   packages/client:
     dependencies:
+      ethers:
+        specifier: 6.16.0
+        version: 6.16.0
       '@ton/core':
         specifier: 0.63.1
         version: 0.63.1(@ton/crypto@3.3.0)

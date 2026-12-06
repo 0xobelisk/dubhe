@@ -73,12 +73,14 @@ Run against the same local Sui RPC/faucet and Anvil setup as the Counter fixture
 DUBHE_GUILD_E2E=1 pnpm --filter dubhe-e2e-test test:integration tests/integration/guild-inventory.test.ts
 ```
 
-Both contracts are generated from `e2e/guild-inventory.config.ts`. Two weapons
-share the same `u64` item ID in different seasons. The fixture repairs one,
-checks both owners, then transfers one weapon while SQLite is closed. The
-reopened index checks both sides of each transfer and replays the chain events
-from the initial cursor to verify idempotency. The record query takes the
-ordered key tuple `[season_id, item_id]` in addition to the owner.
+Both contracts are generated from `e2e/guild-inventory.config.ts`. This fixture
+uses ASCII equipment names of 1–64 bytes, up to eight ordered `u32` affix IDs,
+and a nested `WeaponStats` struct. It updates only `stats.physical.armor` on
+one of two weapons that share an item ID across seasons. The test transfers
+that weapon while SQLite is closed, verifies replay deduplication, and rebuilds
+the same inventory from chain history into a fresh database. Pass the same
+`resources` and `structs` to the manifest, SDK and index sources. Record queries
+take the ordered key tuple `[season_id, item_id]` in addition to the owner.
 
 ## CosmWasm, Starknet and TON Counter
 

@@ -117,7 +117,8 @@
     "@ton/core": "0.63.1",
     "@ton/crypto": "3.3.0",
     "buffer": "6.0.3",
-    "dotenv": "^17.2.3"
+    "dotenv": "^17.2.3",
+    "ethers": "6.16.0"
   },
   "devDependencies": {
     "@types/node": "^22.16.0",

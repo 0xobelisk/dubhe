@@ -2,6 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { checkAndUpdateLock } from './generateLock';
 import type { Component, DubheConfig } from './types';
+import { validateStructs } from './structs';
 
 const solidityTypes = new Map([
   ['u8', 'uint8'],
@@ -12,6 +13,25 @@ const solidityTypes = new Map([
   ['bool', 'bool'],
   ['address', 'address']
 ]);
+type Field = { name: string; type: string; reference: boolean };
+
+function resolveField(
+  name: string,
+  type: string,
+  structs: NonNullable<DubheConfig['structs']>
+): Field {
+  const scalar = solidityTypes.get(type);
+  if (scalar) return { name, type: scalar, reference: false };
+  if (type === 'String') return { name, type: 'string', reference: true };
+  if (type === 'vector<u32>') return { name, type: 'uint32[]', reference: true };
+  if (Object.prototype.hasOwnProperty.call(structs, type)) return { name, type, reference: true };
+  throw new Error(`EVM: unsupported type "${type}" for ${name}`);
+}
+
+const parameters = (fields: Field[], memory = false) =>
+  fields
+    .map(({ name, type, reference }) => `${type}${memory && reference ? ' memory' : ''} ${name}`)
+    .join(', ');
 
 function validateIdentifier(name: string, location: string): void {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
@@ -19,11 +39,7 @@ function validateIdentifier(name: string, location: string): void {
   }
 }
 
-function renderKeyedResource(
-  name: string,
-  definition: Component,
-  fields: { name: string; type: string }[]
-) {
+function renderKeyedResource(name: string, definition: Component, fields: Field[]) {
   const keys = (definition.keys ?? []).map((key) =>
     fields.find(({ name }) => name === `field_${key}`)
   );
@@ -37,10 +53,10 @@ function renderKeyedResource(
   const keyFields = keys as typeof fields;
   const values = fields.filter((field) => !keyFields.includes(field));
   const struct = `Resource_${name}`;
-  const params = (list: typeof fields) =>
-    list.map(({ name, type }) => `${type} ${name}`).join(', ');
   const args = (list: typeof fields) => list.map(({ name }) => name).join(', ');
-  const keyParams = params(keyFields);
+  if (keyFields.some(({ reference }) => reference))
+    throw new Error(`EVM: resource keys must be scalar at resources.${name}`);
+  const keyParams = parameters(keyFields);
   const keyArgs = args(keyFields);
   const valueArgs = args(values);
   const ownerParam = definition.global ? '' : 'address owner, ';
@@ -61,14 +77,14 @@ ${values.map(({ name, type }) => `        ${type} ${name};`).join('\n')}
         ? `mapping(bytes32 => ${struct})`
         : `mapping(address => mapping(bytes32 => ${struct}))`
     } private store_${name};
-    event DubheSet_${name}(${eventOwner}${keyParams}, ${params(values)});
+    event DubheSet_${name}(${eventOwner}${keyParams}, ${parameters(values)});
     event DubheDelete_${name}(${eventOwner}${keyParams});
 
     function get_${name}(${ownerParam}${keyParams}) public view returns (${struct} memory) {
         return store_${name}${ownerStorage}[${keyHash}];
     }
 
-    function _set_${name}(${keyParams}, ${params(values)}) internal {
+    function _set_${name}(${keyParams}, ${parameters(values, true)}) internal {
         bytes32 id = ${keyHash};
         ${sender} = ${struct}(true, ${valueArgs});
         emit DubheSet_${name}(${senderEvent}${keyArgs}, ${valueArgs});
@@ -101,7 +117,8 @@ ${values.map(({ name, type }) => `        ${type} ${name};`).join('\n')}
 
 function renderResource(
   name: string,
-  resource: NonNullable<DubheConfig['resources']>[string]
+  resource: NonNullable<DubheConfig['resources']>[string],
+  structs: NonNullable<DubheConfig['structs']>
 ): string {
   validateIdentifier(name, 'resources');
   const definition: Component =
@@ -119,10 +136,7 @@ function renderResource(
 
   const fields = Object.entries(definition.fields).map(([field, type]) => {
     validateIdentifier(field, `resources.${name}.fields`);
-    const solidityType = solidityTypes.get(type);
-    if (!solidityType)
-      throw new Error(`EVM: unsupported type "${type}" at resources.${name}.fields.${field}`);
-    return { name: `field_${field}`, type: solidityType };
+    return resolveField(`field_${field}`, type, structs);
   });
   if (fields.length === 0) throw new Error(`EVM: resource "${name}" must have at least one field`);
   if (definition.keys?.length) return renderKeyedResource(name, definition, fields);
@@ -133,7 +147,6 @@ function renderResource(
     : `mapping(address => ${struct}) private store_${name};`;
   const argument = definition.global ? '' : 'address owner';
   const values = fields.map((field) => field.name).join(', ');
-  const parameters = fields.map((field) => `${field.type} ${field.name}`).join(', ');
   const viewStorage = definition.global ? `store_${name}` : `store_${name}[owner]`;
   const writeStorage = definition.global ? `store_${name}` : `store_${name}[msg.sender]`;
   const eventOwner = definition.global ? '' : 'address indexed owner, ';
@@ -145,13 +158,13 @@ ${fields.map((field) => `        ${field.type} ${field.name};`).join('\n')}
     }
 
     ${storage}
-    event DubheSet_${name}(${eventOwner}${parameters});
+    event DubheSet_${name}(${eventOwner}${parameters(fields)});
 
     function get_${name}(${argument}) public view returns (${struct} memory) {
         return ${viewStorage};
     }
 
-    function _set_${name}(${parameters}) internal {
+    function _set_${name}(${parameters(fields, true)}) internal {
         ${writeStorage} = ${struct}(true, ${values});
         emit DubheSet_${name}(${callOwner}${values});
     }`;
@@ -159,14 +172,23 @@ ${fields.map((field) => `        ${field.type} ${field.name};`).join('\n')}
 
 export async function codegenEvm(rootDir: string, config: DubheConfig): Promise<void> {
   validateIdentifier(config.name, 'name');
+  validateStructs(config);
   for (const section of ['enums', 'objects', 'permits', 'scenes', 'errors'] as const) {
     if (Object.keys(config[section] ?? {}).length > 0) {
       throw new Error(`EVM: config section "${section}" is not supported yet`);
     }
   }
 
+  const structs = config.structs ?? {};
+  const layouts = Object.entries(structs).map(([name, fields]) => {
+    const members = Object.entries(fields).map(([field, type]) => {
+      const member = resolveField('field_' + field, type, structs);
+      return `        ${member.type} ${member.name};`;
+    });
+    return `    struct ${name} {\n${members.join('\n')}\n    }`;
+  });
   const resources = Object.entries(config.resources ?? {}).map(([name, resource]) =>
-    renderResource(name, resource)
+    renderResource(name, resource, structs)
   );
   checkAndUpdateLock(rootDir, config);
 
@@ -180,7 +202,7 @@ export async function codegenEvm(rootDir: string, config: DubheConfig): Promise<
 pragma solidity ^0.8.24;
 
 abstract contract DubheStorage {
-${resources.join('\n\n')}
+${[...layouts, ...resources].join('\n\n')}
 }
 `
   );

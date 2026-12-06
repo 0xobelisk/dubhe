@@ -8,8 +8,17 @@ import { promisify } from 'node:util';
 import { bcs } from '@mysten/sui/bcs';
 import { Transaction } from '@mysten/sui/transactions';
 import { codegen, codegenEvm } from '@0xobelisk/sui-common';
-import { createClient as createEvmClient, createEvmRpc } from '@0xobelisk/client/evm';
-import { createDeploymentManifest, type DeploymentEntry } from '@0xobelisk/client/deployment';
+import {
+  createClient as createEvmClient,
+  createEvmRpc,
+  type IndexedRecord,
+  type RecordValue
+} from '@0xobelisk/client/evm';
+import {
+  assertDeploymentSchema,
+  createDeploymentManifest,
+  type DeploymentEntry
+} from '@0xobelisk/client/deployment';
 import {
   createEvmSource,
   createIndexClient,
@@ -27,21 +36,32 @@ import { sleep } from './setup';
 
 const root = path.resolve(__dirname, '../..');
 const resources = dubheConfig.resources!;
+const structs = dubheConfig.structs!;
 const run = promisify(execFile);
 type Item = readonly [season: string, item: string];
-type Values = { durability: string; rarity: string };
+type Values = {
+  durability: string;
+  rarity: string;
+  name: string;
+  affixes: string[];
+  stats: { physical: { armor: string; pierce: string }; power: string };
+};
+const weaponStats = bcs.struct('WeaponStats', {
+  physical: bcs.struct('PhysicalStats', { armor: bcs.u32(), pierce: bcs.u32() }),
+  power: bcs.u64()
+});
 
 interface Fixture {
   deployment: DeploymentEntry;
   source: EventSource;
   owner: string;
   recipient: string;
-  mint(key: Item, durability: string, rarity: string): Promise<string>;
-  repair(key: Item, durability: string): Promise<string>;
+  mint(key: Item, values: Values): Promise<string>;
+  repair(key: Item, armor: string): Promise<string>;
   transfer(key: Item): Promise<string>;
   rejectNonOwner(key: Item): Promise<void>;
-  read(owner: string, key: Item): Promise<Values | Record<string, string | boolean> | null>;
-  query?(owner: string, key: Item): ReturnType<ReturnType<typeof createIndexClient>['getRecord']>;
+  read(owner: string, key: Item): Promise<RecordValue | null>;
+  query?(owner: string, key: Item): Promise<IndexedRecord | null>;
 }
 
 async function prepareSui(dir: string): Promise<Fixture> {
@@ -58,7 +78,12 @@ async function prepareSui(dir: string): Promise<Fixture> {
   const from = createdObject(await call(init, shared), '::dapp_service::UserStorage');
   const to = createdObject(await call(init, shared, recipient), '::dapp_service::UserStorage');
   const target = (name: string) => `${deployment.address}::inventory::${name}` as const;
-  const prepare = (name: string, objects: string[], [season, item]: Item, args: string[]) => {
+  const prepare = (
+    name: string,
+    objects: string[],
+    [season, item]: Item,
+    args: (tx: Transaction) => ReturnType<Transaction['pure']['u32']>[] = () => []
+  ) => {
     const tx = new Transaction();
     tx.moveCall({
       target: target(name),
@@ -66,14 +91,17 @@ async function prepareSui(dir: string): Promise<Fixture> {
         ...objects.map((id) => tx.object(id)),
         tx.pure.u32(Number(season)),
         tx.pure.u64(item),
-        ...args.map((value, i) =>
-          i === 0 ? tx.pure.u32(Number(value)) : tx.pure.u8(Number(value))
-        )
+        ...args(tx)
       ]
     });
     return tx;
   };
-  const send = async (name: string, objects: string[], key: Item, ...args: string[]) => {
+  const send = async (
+    name: string,
+    objects: string[],
+    key: Item,
+    args?: Parameters<typeof prepare>[3]
+  ) => {
     const res = await sui.signAndExecuteTransaction({
       transaction: prepare(name, objects, key, args),
       signer,
@@ -91,34 +119,54 @@ async function prepareSui(dir: string): Promise<Fixture> {
       packageId: deployment.address,
       frameworkPackageIds: deployment.frameworkPackageIds,
       resources,
+      structs,
       fromCheckpoint: BigInt(deployment.startHeight),
       checkpointsPerPoll: 64
     }),
     owner: app.address,
     recipient: recipient.toSuiAddress(),
-    mint: (key, durability, rarity) => send('mint', [from], key, durability, rarity),
-    repair: (key, durability) => send('repair', [from], key, durability),
+    mint: (key, value) =>
+      send('mint', [from], key, (tx) => [
+        tx.pure.u32(Number(value.durability)),
+        tx.pure.u8(Number(value.rarity)),
+        tx.pure.vector('u8', Array.from(new TextEncoder().encode(value.name))),
+        tx.pure.vector('u32', value.affixes.map(Number)),
+        tx.pure.u32(Number(value.stats.physical.armor)),
+        tx.pure.u32(Number(value.stats.physical.pierce)),
+        tx.pure.u64(value.stats.power)
+      ]),
+    repair: (key, armor) => send('repair', [from], key, (tx) => [tx.pure.u32(Number(armor))]),
     transfer: (key) => send('transfer_weapon', [from, to], key),
     async rejectNonOwner(key) {
       const result = await sui.devInspectTransactionBlock({
         sender: recipient.toSuiAddress(),
-        transactionBlock: prepare('transfer_weapon', [from, to], key, [])
+        transactionBlock: prepare('transfer_weapon', [from, to], key)
       });
       expect(result.effects.status.status).toBe('failure');
     },
     async read(owner, key) {
       const result = await sui.devInspectTransactionBlock({
         sender: owner,
-        transactionBlock: prepare('read', [owner === app.address ? from : to], key, [])
+        transactionBlock: prepare('read', [owner === app.address ? from : to], key)
       });
       expect(result.effects.status.status, JSON.stringify(result.effects.status)).toBe('success');
-      const [present, durability, rarity] = result.results?.[0]?.returnValues ?? [];
-      return bcs.bool().parse(Uint8Array.from(present[0]))
-        ? {
-            durability: bcs.u32().parse(Uint8Array.from(durability[0])).toString(),
-            rarity: bcs.u8().parse(Uint8Array.from(rarity[0])).toString()
-          }
-        : null;
+      const [present, durability, rarity, name, affixes, stats] =
+        result.results?.[0]?.returnValues ?? [];
+      if (!bcs.bool().parse(Uint8Array.from(present[0]))) return null;
+      const parsed = weaponStats.parse(Uint8Array.from(stats[0]));
+      return {
+        durability: bcs.u32().parse(Uint8Array.from(durability[0])).toString(),
+        rarity: bcs.u8().parse(Uint8Array.from(rarity[0])).toString(),
+        name: bcs.string().parse(Uint8Array.from(name[0])),
+        affixes: bcs.vector(bcs.u32()).parse(Uint8Array.from(affixes[0])).map(String),
+        stats: {
+          physical: {
+            armor: parsed.physical.armor.toString(),
+            pierce: parsed.physical.pierce.toString()
+          },
+          power: parsed.power
+        }
+      };
     }
   };
 }
@@ -139,6 +187,7 @@ async function prepareEvm(dir: string, indexUrl: string): Promise<Fixture> {
     chainId,
     rpc,
     resources,
+    structs,
     indexUrl,
     signer: { address: owner, sendTransaction: (tx) => rpc<string>('eth_sendTransaction', [tx]) }
   });
@@ -149,6 +198,7 @@ async function prepareEvm(dir: string, indexUrl: string): Promise<Fixture> {
     chainId,
     rpc,
     resources,
+    structs,
     signer: {
       address: recipient,
       sendTransaction: (tx) => rpc<string>('eth_sendTransaction', [tx])
@@ -168,24 +218,32 @@ async function prepareEvm(dir: string, indexUrl: string): Promise<Fixture> {
       address,
       fromBlock: result.block,
       resources,
+      structs,
       confirmations: 0n
     }),
     owner,
     recipient,
-    mint: async (key, durability, rarity) =>
+    mint: async (key, value) =>
       (
         await contract.write({
           name: 'mint',
-          inputs: ['u32', 'u64', 'u32', 'u8'],
-          args: [...key, durability, rarity]
+          inputs: ['u32', 'u64', 'u32', 'u8', 'string', 'uint32[]', '((uint32,uint32),uint64)'],
+          args: [
+            ...key,
+            value.durability,
+            value.rarity,
+            value.name,
+            value.affixes,
+            [[value.stats.physical.armor, value.stats.physical.pierce], value.stats.power]
+          ]
         })
       ).transactionHash,
-    repair: async (key, durability) =>
+    repair: async (key, armor) =>
       (
         await contract.write({
           name: 'repair',
           inputs: ['u32', 'u64', 'u32'],
-          args: [...key, durability]
+          args: [...key, armor]
         })
       ).transactionHash,
     transfer: async (key) =>
@@ -237,10 +295,39 @@ it.runIf(process.env.DUBHE_GUILD_E2E === '1')(
       const fixtures = [await prepareSui(dir), await prepareEvm(dir, indexUrl)];
       const entries = fixtures.map((f) => f.deployment);
       const file = path.join(dir, 'dubhe.deployments.json');
-      await writeDeploymentManifest(file, createDeploymentManifest(app, resources, entries));
-      expect((await readDeploymentManifest(file)).deployments).toEqual(entries);
+      await writeDeploymentManifest(
+        file,
+        createDeploymentManifest(app, resources, entries, structs)
+      );
+      const manifest = await readDeploymentManifest(file);
+      expect(manifest.deployments).toEqual(entries);
+      assertDeploymentSchema(manifest, app, resources, structs);
+      expect(() =>
+        assertDeploymentSchema(manifest, app, resources, {
+          ...structs,
+          PhysicalStats: { ...structs.PhysicalStats, armor: 'u64' }
+        })
+      ).toThrow('schema');
       const first = ['7', '9007199254740993'] as const;
       const other = ['8', first[1]] as const;
+      const blade: Values = {
+        durability: '29',
+        rarity: '4',
+        name: 'Dawnblade',
+        affixes: ['91', '7', '91'],
+        stats: { physical: { armor: '16', pierce: '23' }, power: '9007199254740997' }
+      };
+      const shield: Values = {
+        durability: '55',
+        rarity: '2',
+        name: 'Guild Shield',
+        affixes: [],
+        stats: { physical: { armor: '30', pierce: '0' }, power: '8' }
+      };
+      const repaired = (i: number): Values => ({
+        ...blade,
+        stats: { ...blade.stats, physical: { ...blade.stats.physical, armor: (90 + i).toString() } }
+      });
       const projected = (f: Fixture, owner: string, key: Item) =>
         query.getRecord({ ...f.deployment, resource: 'weapon', owner, key });
       const assertRecord = async (
@@ -269,12 +356,14 @@ it.runIf(process.env.DUBHE_GUILD_E2E === '1')(
       };
       const transfers = new Map<Fixture, string>();
       for (const [i, f] of fixtures.entries()) {
-        await f.mint(first, '29', '4');
-        await f.mint(other, (55 + i).toString(), '2');
+        await f.mint(first, blade);
+        await f.mint(other, shield);
+        await sync(f, 2);
+        await assertRecord(f, f.owner, first, blade);
         await f.repair(first, (90 + i).toString());
-        await sync(f, 3);
-        await assertRecord(f, f.owner, first, { durability: (90 + i).toString(), rarity: '4' });
-        await assertRecord(f, f.owner, other, { durability: (55 + i).toString(), rarity: '2' });
+        await sync(f, 1);
+        await assertRecord(f, f.owner, first, repaired(i));
+        await assertRecord(f, f.owner, other, shield);
         await assertRecord(f, f.recipient, first, null);
         await f.rejectNonOwner(first);
         expect(
@@ -290,8 +379,8 @@ it.runIf(process.env.DUBHE_GUILD_E2E === '1')(
         await sync(f, 2);
         expect((await index.sync(f.source)).indexed).toBe(0);
         await assertRecord(f, f.owner, first, null);
-        await assertRecord(f, f.recipient, first, { durability: (90 + i).toString(), rarity: '4' });
-        await assertRecord(f, f.owner, other, { durability: (55 + i).toString(), rarity: '2' });
+        await assertRecord(f, f.recipient, first, repaired(i));
+        await assertRecord(f, f.owner, other, shield);
         await assertRecord(f, f.recipient, other, null);
         expect((await projected(f, f.recipient, first))?.transaction).toBe(transfers.get(f));
       }
@@ -347,12 +436,24 @@ it.runIf(process.env.DUBHE_GUILD_E2E === '1')(
         }
         expect(reachedTransfer).toBe(true);
         await assertRecord(f, f.owner, first, null);
-        await assertRecord(f, f.recipient, first, { durability: (90 + i).toString(), rarity: '4' });
+        await assertRecord(f, f.recipient, first, repaired(i));
+        await assertRecord(f, f.owner, other, shield);
         console.info(
           `${f.deployment.chain} Guild transfer ${transfers.get(
             f
           )} replayed with zero duplicate events`
         );
+      }
+
+      index.close();
+      index = new MultiChainIndex(':memory:');
+      for (const [i, f] of fixtures.entries()) {
+        await sync(f, 5);
+        await assertRecord(f, f.owner, first, null);
+        await assertRecord(f, f.owner, other, shield);
+        await assertRecord(f, f.recipient, first, repaired(i));
+        await assertRecord(f, f.recipient, other, null);
+        expect((await projected(f, f.recipient, first))?.transaction).toBe(transfers.get(f));
       }
     } finally {
       index?.close();
