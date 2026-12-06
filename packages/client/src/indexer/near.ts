@@ -190,8 +190,26 @@ export function createNearSource(config: {
         next = anchor.header.height;
       }
       const pages: IndexedEvent[][] = [];
+      type ReadResult = { data: NearDataBlock } | { error: unknown };
+      let pending = new Map<number, Promise<ReadResult>>();
       for (;;) {
-        const data = await config.readBlock(expected.height);
+        if (!pending.has(expected.height)) {
+          const top = expected.height;
+          pending = new Map(
+            Array.from({ length: Math.min(6, top - start + 1) }, (_, offset) => {
+              const height = top - offset;
+              const result = config.readBlock(height).then(
+                (data): ReadResult => ({ data }),
+                (error): ReadResult => ({ error })
+              );
+              return [height, result];
+            })
+          );
+        }
+        // Read speculatively, but only consume heights reached through the anchored parent links.
+        const result = await pending.get(expected.height)!;
+        if ('error' in result) throw result.error;
+        const { data } = result;
         const canonical = expected.height === anchor.header.height ? anchor : data.block;
         if (
           data.block.header.hash !== expected.hash ||
