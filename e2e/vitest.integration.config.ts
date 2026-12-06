@@ -13,7 +13,14 @@ export default defineConfig({
       ),
       '@0xobelisk/aptos-client': path.resolve(__dirname, '../packages/aptos-client/src/index.ts'),
       '@0xobelisk/client/aptos': path.resolve(__dirname, '../packages/client/src/aptos/index.ts'),
-      '@0xobelisk/client/stellar': path.resolve(__dirname, '../packages/client/src/stellar/index.ts'),
+      '@0xobelisk/client/obelisk': path.resolve(
+        __dirname,
+        '../packages/client/src/obelisk/index.ts'
+      ),
+      '@0xobelisk/client/stellar': path.resolve(
+        __dirname,
+        '../packages/client/src/stellar/index.ts'
+      ),
       '@0xobelisk/client/deployment': path.resolve(
         __dirname,
         '../packages/client/src/deployment/index.ts'
