@@ -24,6 +24,7 @@
     "@mysten/sui": "1.35.0",
     "@mysten/sui-v2": "npm:@mysten/sui@2.39.0",
     "@solana/web3.js": "1.98.4",
+    "@stellar/stellar-sdk": "17.5.0",
     "chalk": "^4.1.2",
     "dotenv": "^16.4.5"
   },

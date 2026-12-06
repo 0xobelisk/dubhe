@@ -39,12 +39,17 @@ export interface AptosDeployment extends DeploymentPointer {
   chain: 'aptos';
 }
 
+export interface StellarDeployment extends DeploymentPointer {
+  chain: 'stellar';
+}
+
 export type DeploymentEntry =
   | SuiDeployment
   | EvmDeployment
   | SolanaDeployment
   | NearDeployment
-  | AptosDeployment;
+  | AptosDeployment
+  | StellarDeployment;
 
 export interface DeploymentManifest {
   version: 1;

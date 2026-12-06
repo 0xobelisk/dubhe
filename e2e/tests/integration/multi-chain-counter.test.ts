@@ -41,6 +41,7 @@ import { dubheConfig } from '../../counter.config';
 import { sleep } from './setup';
 import { dubheReceipts, prepareNear } from './near-counter';
 import { prepareAptos } from './aptos-counter';
+import { prepareStellar } from './stellar-counter';
 
 const run = promisify(execFile);
 const root = path.resolve(__dirname, '../..');
@@ -200,6 +201,7 @@ async function prepareSui(rootDir: string, rpc: string, faucet: string) {
         packageId: entry.address,
         frameworkPackageIds: entry.frameworkPackageIds,
         fromCheckpoint: BigInt(entry.startHeight),
+        checkpointsPerPoll: 64,
         resources
       })
   };
@@ -392,7 +394,8 @@ async function prepareSolana(rootDir: string, rpc: string, indexUrl: string) {
   };
 }
 
-const includeAptos = process.env.DUBHE_APTOS_E2E === '1';
+const includeStellar = process.env.DUBHE_STELLAR_E2E === '1';
+const includeAptos = includeStellar || process.env.DUBHE_APTOS_E2E === '1';
 const includeNear = includeAptos || process.env.DUBHE_NEAR_E2E === '1';
 const includeSolana = includeNear || process.env.DUBHE_SOLANA_E2E === '1';
 
@@ -403,7 +406,8 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
       'EVM',
       ...(includeSolana ? ['Solana'] : []),
       ...(includeNear ? ['NEAR'] : []),
-      ...(includeAptos ? ['Aptos'] : [])
+      ...(includeAptos ? ['Aptos'] : []),
+      ...(includeStellar ? ['Stellar'] : [])
     ].join(', '),
   async () => {
     const temp = await mkdtemp(path.join(tmpdir(), 'dubhe-multi-chain-'));
@@ -451,12 +455,11 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
           path.join(temp, 'solana/counter/Cargo.lock')
         );
       }
-      const [suiResult, evmResult, solanaResult, nearResult, aptosResult] =
+      const [suiResult, evmResult, solanaResult, aptosResult, stellarResult] =
         await Promise.allSettled([
           prepareSui(temp, suiRpc, faucet),
           prepareEvm(temp, evmRpc, indexUrl),
           solanaRpc ? prepareSolana(temp, solanaRpc, indexUrl) : Promise.resolve(undefined),
-          includeNear ? prepareNear(root, temp, indexUrl) : Promise.resolve(undefined),
           includeAptos
             ? prepareAptos(
                 root,
@@ -465,18 +468,21 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
                 localEndpoint(process.env.DUBHE_APTOS_RPC ?? 'http://127.0.0.1:8080/v1'),
                 localEndpoint(process.env.DUBHE_APTOS_FAUCET ?? 'http://127.0.0.1:8081')
               )
-            : Promise.resolve(undefined)
+            : Promise.resolve(undefined),
+          includeStellar ? prepareStellar(root, temp, indexUrl) : Promise.resolve(undefined)
         ]);
       if (suiResult.status === 'rejected') throw suiResult.reason;
       if (evmResult.status === 'rejected') throw evmResult.reason;
       if (solanaResult.status === 'rejected') throw solanaResult.reason;
-      if (nearResult.status === 'rejected') throw nearResult.reason;
       if (aptosResult.status === 'rejected') throw aptosResult.reason;
+      if (stellarResult.status === 'rejected') throw stellarResult.reason;
       const sui = suiResult.value;
       const evm = evmResult.value;
       const solana = solanaResult.value;
-      const near = nearResult.value;
       const aptos = aptosResult.value;
+      const stellar = stellarResult.value;
+      // Keep the first NEAR write close to deployment on the paced receipt feed.
+      const near = includeNear ? await prepareNear(root, temp, indexUrl) : undefined;
 
       const manifestFile = path.join(temp, 'dubhe.deployments.json');
       await writeDeploymentManifest(
@@ -486,7 +492,8 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
           evm.deployment,
           ...(solana ? [solana.deployment] : []),
           ...(near ? [near.deployment] : []),
-          ...(aptos ? [aptos.deployment] : [])
+          ...(aptos ? [aptos.deployment] : []),
+          ...(stellar ? [stellar.deployment] : [])
         ])
       );
       const manifest = await readDeploymentManifest(manifestFile);
@@ -508,51 +515,69 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
       const aptosSource = aptos && aptosEntry && aptos.source(aptosEntry);
       const aptosQuery = aptos &&
         aptosEntry && { ...aptosEntry, resource: 'value', owner: aptos.owner };
+      const stellarEntry =
+        stellar && getDeployment(manifest, 'stellar', stellar.deployment.chainId);
+      const stellarContract = stellar && stellarEntry && stellar.contract(stellarEntry);
+      const stellarSource = stellar && stellarEntry && stellar.source(stellarEntry);
+      const stellarQuery = stellar &&
+        stellarEntry && { ...stellarEntry, resource: 'value', owner: stellar.owner };
       const suiQuery = { ...suiEntry, resource: 'value', owner: sui.address };
       const solanaQuery = solana &&
         solanaEntry && { ...solanaEntry, resource: 'value', owner: solana.owner };
-      const [firstSui, secondEvm, firstSolana, nearWrites, firstAptos] = await Promise.all([
-        sui.increment(),
-        evmContract.write({ name: 'inc' }).then(() => evmContract.write({ name: 'inc' })),
-        solanaProgram?.write('value', Uint8Array.of(0)),
-        nearContract &&
-          (async () => {
-            const first = await nearContract.write({ method: 'inc' });
-            const multiple = await nearContract.write({
-              method: 'inc_twice',
-              gas: 100_000_000_000_000n
-            });
-            return { first, multiple };
-          })(),
-        aptosContract?.write({ module: 'counter', method: 'inc' })
-      ]);
-      async function catchUp(expected: string, solanaValue = '1', aptosValue = '1') {
+      const [firstSui, secondEvm, firstSolana, nearWrites, firstAptos, firstStellar] =
+        await Promise.all([
+          sui.increment(),
+          evmContract.write({ name: 'inc' }).then(() => evmContract.write({ name: 'inc' })),
+          solanaProgram?.write('value', Uint8Array.of(0)),
+          nearContract &&
+            (async () => {
+              const first = await nearContract.write({ method: 'inc' });
+              const multiple = await nearContract.write({
+                method: 'inc_twice',
+                gas: 100_000_000_000_000n
+              });
+              return { first, multiple };
+            })(),
+          aptosContract?.write({ module: 'counter', method: 'inc' }),
+          stellar && stellarEntry && stellar.inc(stellarEntry)
+        ]);
+      async function catchUp(
+        expected: string,
+        solanaValue = '1',
+        aptosValue = '1',
+        stellarValue = '1'
+      ) {
         const deadline = Date.now() + (solanaSource ? 75_000 : 15_000);
-        let observed: Record<string, string | boolean | undefined>;
+        let observed: Record<string, string | undefined> = {};
         do {
           await Promise.all([
-            index.sync(suiSource),
-            index.sync(evmSource),
-            ...(solanaSource ? [index.sync(solanaSource)] : []),
-            ...(aptosSource ? [index.sync(aptosSource)] : [])
+            observed.sui !== expected && index.sync(suiSource),
+            observed.evm !== '2' && index.sync(evmSource),
+            solanaSource && observed.solana !== solanaValue && index.sync(solanaSource),
+            aptosSource && observed.aptos !== aptosValue && index.sync(aptosSource),
+            stellarSource && observed.stellar !== stellarValue && index.sync(stellarSource)
           ]);
-          const [suiRecord, evmRecord, solanaRecord, aptosRecord] = await Promise.all([
-            query.getRecord(suiQuery),
-            evmContract.query('value', evm.address),
-            solanaQuery ? query.getRecord(solanaQuery) : undefined,
-            aptosQuery ? query.getRecord(aptosQuery) : undefined
-          ]);
+          const [suiRecord, evmRecord, solanaRecord, aptosRecord, stellarRecord] =
+            await Promise.all([
+              query.getRecord(suiQuery),
+              evmContract.query('value', evm.address),
+              solanaQuery ? query.getRecord(solanaQuery) : undefined,
+              aptosQuery ? query.getRecord(aptosQuery) : undefined,
+              stellarQuery ? query.getRecord(stellarQuery) : undefined
+            ]);
           observed = {
             sui: suiRecord?.value.value,
             evm: evmRecord?.value.value,
             ...(solanaQuery && { solana: solanaRecord?.value.value }),
-            ...(aptosQuery && { aptos: aptosRecord?.value.value })
+            ...(aptosQuery && { aptos: aptosRecord?.value.value }),
+            ...(stellarQuery && { stellar: stellarRecord?.value.value })
           };
           if (
             observed.sui === expected &&
             observed.evm === '2' &&
             (!solanaQuery || observed.solana === solanaValue) &&
-            (!aptosQuery || observed.aptos === aptosValue)
+            (!aptosQuery || observed.aptos === aptosValue) &&
+            (!stellarQuery || observed.stellar === stellarValue)
           ) {
             return;
           }
@@ -579,6 +604,14 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
         });
         expect(await aptosContract.readResource('value', aptos.owner)).toEqual({ value: '1' });
         expect(await aptosContract.readResource('value', '0xff')).toBeNull();
+      }
+      if (stellar && stellarContract && firstStellar) {
+        expect(await stellarContract.query('value', stellar.owner)).toMatchObject({
+          value: { value: '1' },
+          transaction: firstStellar.transaction,
+          height: firstStellar.ledger.toString()
+        });
+        expect(await stellarContract.readResource('value', stellar.owner)).toEqual({ value: '1' });
       }
 
       if (near && nearEntry && nearSource && nearContract && nearQuery && nearWrites) {
@@ -760,6 +793,22 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
         );
       }
 
+      if (stellar && stellarEntry && stellarQuery && stellarContract) {
+        for (let step = 0; step < 3; step++) await stellar.inc(stellarEntry);
+        const latest = await stellar.inc(stellarEntry);
+        await catchUp('3', '2', '4', '5');
+        expect(await stellarContract.query('value', stellar.owner)).toMatchObject({
+          value: { value: '5' },
+          transaction: latest.transaction,
+          height: latest.ledger.toString()
+        });
+        expect(await stellarContract.readResource('value', stellar.owner)).toEqual({ value: '5' });
+        expect(await query.getRecord({ ...stellarQuery, chainId: '00'.repeat(32) })).toBeNull();
+        console.info(
+          `Stellar publication ${stellarEntry.transaction}; final write ${latest.transaction} in ledger ${latest.ledger}`
+        );
+      }
+
       index.close();
       index = new MultiChainIndex(database);
       if (solanaSource && solanaQuery) {
@@ -771,6 +820,10 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
       if (aptosSource && aptosQuery) {
         expect((await index.sync(aptosSource)).indexed).toBe(0);
         expect((await query.getRecord(aptosQuery))?.value.value).toBe('4');
+      }
+      if (stellarSource && stellarQuery) {
+        expect((await index.sync(stellarSource)).indexed).toBe(0);
+        expect((await query.getRecord(stellarQuery))?.value.value).toBe('5');
       }
       if (nearQuery) expect((await query.getRecord(nearQuery))?.value.value).toBe('3');
       expect(index.getRecord(suiQuery)?.value.value).toBe('3');

@@ -1,6 +1,7 @@
 import { base58 } from '@scure/base';
+import { StrKey } from '@stellar/stellar-sdk';
 
-const chains = ['sui', 'evm', 'solana', 'near', 'aptos'] as const;
+const chains = ['sui', 'evm', 'solana', 'near', 'aptos', 'stellar'] as const;
 export type Chain = (typeof chains)[number];
 
 export function isChain(value: unknown): value is Chain {
@@ -9,7 +10,7 @@ export function isChain(value: unknown): value is Chain {
 
 export interface Deployment {
   chain: Chain;
-  /** EVM/Aptos chain ID in decimal, Sui/Solana genesis hash, or NEAR network ID. */
+  /** Native network ID, genesis hash or Stellar network passphrase hash. */
   chainId: string;
   /** Contract, package, program or account address, depending on the chain. */
   address: string;
@@ -39,6 +40,10 @@ export interface IndexedRecord {
 }
 
 export function normalizeAddress(chain: Chain, address: string): string {
+  if (chain === 'stellar') {
+    if (StrKey.isValidContract(address) || StrKey.isValidEd25519PublicKey(address)) return address;
+    throw new Error(`Invalid Stellar address: ${address}`);
+  }
   if (chain === 'near') {
     if (
       address.length >= 2 &&
@@ -75,10 +80,14 @@ export function normalizeDeployment(deployment: Deployment): Deployment {
     evm: () => /^[1-9][0-9]*$/.test(chainId),
     aptos: () => /^(0|[1-9][0-9]{0,2})$/.test(chainId) && Number(chainId) <= 255,
     near: () => /^[a-z0-9]+(?:[-_.][a-z0-9]+)*$/.test(chainId),
+    stellar: () => /^[a-f0-9]{64}$/.test(chainId),
     sui: () => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(chainId),
     solana: () => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(chainId)
   }[deployment.chain]();
   if (!validChainId) throw new Error(`Invalid ${deployment.chain} chain ID`);
+  if (deployment.chain === 'stellar' && !StrKey.isValidContract(deployment.address)) {
+    throw new Error('Invalid Stellar contract address');
+  }
   return { ...deployment, address: normalizeAddress(deployment.chain, deployment.address) };
 }
 

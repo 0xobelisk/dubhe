@@ -14,3 +14,4 @@ export { readDeploymentManifest, writeDeploymentManifest } from './manifest';
 export { createSolanaSource } from './solana';
 export { createNearDataReader, createNearSource, type NearDataBlock } from './near';
 export { createAptosSource } from './aptos';
+export { createStellarSource } from './stellar';

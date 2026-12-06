@@ -3,6 +3,7 @@ import { defineConfig } from 'tsup';
 export default defineConfig({
   entry: {
     'aptos/index': 'src/aptos/index.ts',
+    'stellar/index': 'src/stellar/index.ts',
     'solana/index': 'src/solana/index.ts',
     'near/index': 'src/near/index.ts',
     'sui/index': 'src/sui/index.ts',

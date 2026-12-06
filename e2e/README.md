@@ -89,3 +89,38 @@ The Aptos fullnode and faucet default to `http://127.0.0.1:8080/v1` and `http://
 Use `--epoch-duration-ms 3600000` with `sui start --force-regenesis --with-faucet` to keep the Sui deployment checkpoint available throughout a local five-chain run.
 
 `createAptosSource` reads committed transactions from the deployment's ledger version in bounded pages. It checks the chain ID and contiguous versions before committing events, and filters by the publishing account and generated module event type. The fixture checks the Aptos view and index, verifies that queries against another chain ID, deployment address or owner return empty, and reopens SQLite to verify the persisted result.
+
+## Stellar and the six-chain Counter regression
+
+`dubhe generate --target stellar --config-path e2e/counter.config.ts` generates Soroban persistent storage and events in `e2e/stellar/counter/src/codegen.rs`. The fixture builds the Rust contract with `cargo` and the `wasm32v1-none` target. The shared scalar resource format supports unsigned integers, booleans and Stellar addresses.
+
+`@0xobelisk/client/stellar` uploads Wasm, deploys and calls contracts through an injected signer. It reads persistent records directly from the ledger and restores an archived record by submitting a `RestoreFootprint` transaction for that record's key. The deployment manifest identifies Stellar networks by the SHA-256 hash of the network passphrase and stores the contract ID and deployment ledger. The indexer reads finalized contract events in ledger order and commits each event by its native event ID.
+
+Start the other five networks as above. Set the NEAR fixture variables and point Stellar at either Quickstart's local RPC or the Stellar public testnet:
+
+```sh
+DUBHE_MULTICHAIN_E2E=1 DUBHE_STELLAR_E2E=1 \
+DUBHE_STELLAR_RPC=https://soroban-testnet.stellar.org \
+pnpm --filter dubhe-e2e-test test:integration tests/integration/multi-chain-counter.test.ts
+```
+
+For a local Quickstart deployment, set `DUBHE_STELLAR_RPC=http://127.0.0.1:8000/rpc`. The fixture uses the standalone passphrase for loopback URLs. `DUBHE_STELLAR_NETWORK` selects a different passphrase and `DUBHE_STELLAR_FRIENDBOT` overrides the funding URL advertised by RPC.
+
+The archive test uses a fresh local network with a short persistent entry lifetime. The following Quickstart command sets the lifetime to 48 ledgers:
+
+```sh
+docker run --rm -p 127.0.0.1:8000:8000 --entrypoint /bin/bash stellar/quickstart:latest -c '
+  find /opt/stellar-default/local -name "*core.cfg" \
+    -exec sed -i \
+      -e "1iTESTING_MINIMUM_PERSISTENT_ENTRY_LIFETIME=48" \
+      -e "1iTESTING_SOROBAN_HIGH_LIMIT_OVERRIDE=true" {} +
+  exec /start --local --limits default
+'
+```
+
+```sh
+DUBHE_STELLAR_ARCHIVE_E2E=1 \
+pnpm --filter dubhe-e2e-test test:integration tests/integration/stellar-archive.test.ts
+```
+
+The archive fixture extends the lifetime of the contract and its Wasm while the record's own TTL expires. It checks that the active ledger read returns empty during archival, restores the exact persistent key, and compares the restored ledger value with the existing indexed value. It also verifies that restoration emits no Counter update and that SQLite retains the same value after reopening.

@@ -5,6 +5,7 @@ import {
   codegenEvm,
   codegenNear,
   codegenSolana,
+  codegenStellar,
   generateFromConfig
 } from '@0xobelisk/sui-common';
 import chalk from 'chalk';
@@ -13,7 +14,7 @@ import { getDefaultNetwork } from '../utils';
 
 type Options = {
   'config-path'?: string;
-  target?: 'sui' | 'evm' | 'solana' | 'near' | 'aptos';
+  target?: 'sui' | 'evm' | 'solana' | 'near' | 'aptos' | 'stellar';
   network?: 'mainnet' | 'testnet' | 'devnet' | 'localnet' | 'default';
   mode?: 'user_pays' | 'dapp_subsidizes';
 };
@@ -28,7 +29,7 @@ const commandModule: CommandModule<Options, Options> = {
   builder: {
     target: {
       type: 'string',
-      choices: ['sui', 'evm', 'solana', 'near', 'aptos'] as const,
+      choices: ['sui', 'evm', 'solana', 'near', 'aptos', 'stellar'] as const,
       default: 'sui',
       desc: 'Chain target'
     },
@@ -59,7 +60,8 @@ const commandModule: CommandModule<Options, Options> = {
           evm: codegenEvm,
           solana: codegenSolana,
           near: codegenNear,
-          aptos: codegenAptos
+          aptos: codegenAptos,
+          stellar: codegenStellar
         }[target];
         await generateFromConfig(configPath, generator);
         console.log(chalk.green(`${target.toUpperCase()} contract code generated.`));

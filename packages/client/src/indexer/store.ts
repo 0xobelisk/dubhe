@@ -13,6 +13,8 @@ export interface IndexedEvent {
   transaction: string;
   /** A NEAR receipt is independently executed and numbered within its originating transaction. */
   receipt?: string;
+  /** Native event ID for chains whose RPC supplies a unique ID per event. */
+  eventId?: string;
   index: number;
   height: bigint;
   resource: string;
@@ -185,7 +187,7 @@ export class MultiChainIndex {
       )
       .run(
         ...deploymentKey(deployment),
-        event.receipt ?? event.transaction,
+        event.eventId ?? event.receipt ?? event.transaction,
         event.index,
         event.transaction,
         event.height.toString(),

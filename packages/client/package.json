@@ -23,6 +23,11 @@
       "import": "./dist/aptos/index.mjs",
       "require": "./dist/aptos/index.js"
     },
+    "./stellar": {
+      "types": "./dist/stellar/index.d.ts",
+      "import": "./dist/stellar/index.mjs",
+      "require": "./dist/stellar/index.js"
+    },
     "./deployment": {
       "types": "./dist/deployment/index.d.ts",
       "import": "./dist/deployment/index.mjs",
@@ -93,6 +98,7 @@
     "@noble/hashes": "^1.4.0",
     "@scure/base": "1.2.6",
     "@solana/web3.js": "1.98.4",
+    "@stellar/stellar-sdk": "17.5.0",
     "buffer": "6.0.3",
     "dotenv": "^17.2.3"
   },

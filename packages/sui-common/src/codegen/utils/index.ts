@@ -11,5 +11,6 @@ export {
   codegenEvm,
   codegenNear,
   codegenSolana,
+  codegenStellar,
   generateFromConfig
 } from '@0xobelisk/codegen';

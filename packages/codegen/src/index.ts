@@ -7,3 +7,4 @@ export { codegenEvm } from './evm';
 export { codegenSolana } from './solana';
 export { codegenNear } from './near';
 export { codegenAptos } from './aptos';
+export { codegenStellar } from './stellar';
