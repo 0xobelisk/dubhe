@@ -13,6 +13,22 @@ import { sleep } from './setup';
 
 const run = promisify(execFile);
 
+export async function retryStellarRead<T>(read: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await read();
+    } catch (error) {
+      if (
+        attempt >= 4 ||
+        !(error instanceof Error) ||
+        !/fetch failed|ECONNRESET|ETIMEDOUT|socket hang up/i.test(error.message)
+      )
+        throw error;
+      await sleep(200 * 2 ** attempt);
+    }
+  }
+}
+
 export async function prepareStellar(
   root: string,
   temp: string,
@@ -30,7 +46,11 @@ export async function prepareStellar(
   ) {
     throw new Error('The Stellar fixture only deploys to local networks and Testnet');
   }
-  const server = new rpc.Server(endpoint.href, { allowHttp: local, timeout: 25_000 });
+  const server = new rpc.Server(endpoint.href, {
+    allowHttp: local,
+    timeout: 25_000,
+    headers: local ? { Connection: 'close' } : undefined
+  });
   const network = await server.getNetwork();
   if (network.passphrase !== networkPassphrase) throw new Error('Wrong Stellar fixture network');
   const chainId = stellarChainId(networkPassphrase);
@@ -92,15 +112,17 @@ export async function prepareStellar(
       await server.requestAirdrop(signer.publicKey(), config.DUBHE_STELLAR_FRIENDBOT);
       return { owner: signer.publicKey(), contract: clientFor(signer).contract(entry.address) };
     },
-    source: (entry: StellarDeployment) =>
-      createStellarSource({
+    source(entry: StellarDeployment) {
+      const source = createStellarSource({
         server,
         chainId: entry.chainId,
         address: entry.address,
         fromLedger: BigInt(entry.startHeight),
         resources,
         structs
-      }),
+      });
+      return { ...source, poll: (cursor: bigint) => retryStellarRead(() => source.poll(cursor)) };
+    },
     inc: (entry: StellarDeployment) =>
       client.contract(entry.address).write('inc', [Address.fromString(owner).toScVal()])
   };
@@ -119,10 +141,10 @@ export async function verifyStellarArchive(
   const contract = fixture.contract(deployment);
   const source = fixture.source(deployment);
   const query = { ...deployment, resource, owner, key };
-  const live = await contract.inspectResource(resource, owner, key);
+  const live = await retryStellarRead(() => contract.inspectResource(resource, owner, key));
   if (!live) throw new Error('The Stellar test record was already archived');
   expect(live.value).toEqual(value);
-  const { sequence } = await server.getLatestLedger();
+  const { sequence } = await retryStellarRead(() => server.getLatestLedger());
   const remaining = live.liveUntilLedger - sequence;
   if (remaining > 150 || remaining < 1) {
     throw new Error(
@@ -134,18 +156,18 @@ export async function verifyStellarArchive(
   const deadline = Date.now() + 270_000;
   for (;;) {
     if (
-      (await server.getLatestLedger()).sequence > live.liveUntilLedger &&
-      (await contract.inspectResource(resource, owner, key)) === null
+      (await retryStellarRead(() => server.getLatestLedger())).sequence > live.liveUntilLedger &&
+      (await retryStellarRead(() => contract.inspectResource(resource, owner, key))) === null
     )
       break;
     if (Date.now() >= deadline) throw new Error('The Stellar persistent entry did not archive');
     await sleep(700);
   }
   expect(index.getRecord(query)?.value).toEqual(value);
-  expect(await contract.readResource(resource, owner, key)).toBeNull();
+  expect(await retryStellarRead(() => contract.readResource(resource, owner, key))).toBeNull();
   const restored = await contract.restoreResource(resource, owner, key);
   expect(restored.ledger).toBeGreaterThan(BigInt(live.liveUntilLedger));
-  const after = await contract.inspectResource(resource, owner, key);
+  const after = await retryStellarRead(() => contract.inspectResource(resource, owner, key));
   expect(after?.value).toEqual(value);
   expect(after?.liveUntilLedger).toBeGreaterThan(live.liveUntilLedger);
   const progress = Date.now() + 30_000;

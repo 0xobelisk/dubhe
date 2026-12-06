@@ -2,7 +2,7 @@ import { Address, xdr } from '@stellar/stellar-sdk';
 import { expect } from 'vitest';
 import { dubheConfig } from '../../guild-inventory.config';
 import type { Fixture, Item } from './guild-inventory.test';
-import { prepareStellar, verifyStellarArchive } from './stellar-counter';
+import { prepareStellar, retryStellarRead, verifyStellarArchive } from './stellar-counter';
 
 export async function prepareStellarGuild(
   root: string,
@@ -79,7 +79,7 @@ export async function prepareStellarGuild(
         ])
       ).rejects.toThrow(/simulation|auth|stellar transaction .*failed/i);
     },
-    read: (id, key) => contract.readResource(resource, id, key),
+    read: (id, key) => retryStellarRead(() => contract.readResource(resource, id, key)),
     query: (id, key) => contract.query(resource, id, key)
   };
 }
