@@ -143,6 +143,23 @@ compares both on-chain owners against a replay and an empty index rebuild.
 Enable the Sui/EVM, Aptos, Solana, NEAR, and Stellar Guild flags together
 to exercise the same schema across six deployments.
 
+## Guild Marketplace on Sui and EVM
+
+The Marketplace test uses the Guild weapon schema with two additional tables
+for listings and settlements. It runs the native Sui Marketplace and the EVM
+fixture with local SUI and ETH, respectively. Start Anvil, and for this test
+use a separate Sui localnet with short epochs so the native expiry path can run.
+
+```sh
+sui start --force-regenesis --with-faucet --epoch-duration-ms 45000
+DUBHE_MARKETPLACE_E2E=1 pnpm --dir e2e test:integration tests/integration/marketplace.test.ts
+```
+
+The test checks payment and fees, a two-buyer race, return on cancellation and
+expiry, and SQLite restart and rebuild using the chain event stream. The Sui
+test retains pages already read from checkpoints so an epoch change on the
+localnet does not prevent replay.
+
 ## CosmWasm, Starknet and TON Counter
 
 Use the shared `e2e/counter64.config.ts` with `dubhe generate --target cosmwasm`,

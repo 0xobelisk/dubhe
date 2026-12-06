@@ -85,9 +85,24 @@ ${values.map(({ name, type }) => `        ${type} ${name};`).join('\n')}
     }
 
     function _set_${name}(${keyParams}, ${parameters(values, true)}) internal {
-        bytes32 id = ${keyHash};
+        ${
+          definition.global
+            ? `bytes32 id = ${keyHash};
         ${sender} = ${struct}(true, ${valueArgs});
-        emit DubheSet_${name}(${senderEvent}${keyArgs}, ${valueArgs});
+        emit DubheSet_${name}(${keyArgs}, ${valueArgs});`
+            : `_put_${name}(msg.sender, ${keyArgs}, ${struct}(true, ${valueArgs}));`
+        }
+    }${
+      definition.global
+        ? ''
+        : `
+
+    function _put_${name}(address owner, ${keyParams}, ${struct} memory record) internal {
+        store_${name}[owner][${keyHash}] = record;
+        emit DubheSet_${name}(owner, ${keyArgs}, ${values
+            .map(({ name }) => `record.${name}`)
+            .join(', ')});
+    }`
     }
 
     function _delete_${name}(${keyParams}) internal {

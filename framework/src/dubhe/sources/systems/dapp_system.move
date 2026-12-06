@@ -1129,6 +1129,22 @@ public fun take_record<DappKey: copy + drop, CoinType>(
     listed_until: Option<u64>,
     ctx:          &mut TxContext,
 ) {
+    take_record_with_id<DappKey, CoinType>(
+        _auth, user_storage, record_type, record_key, field_names, price, listed_until, ctx,
+    );
+}
+
+/// Escrow a unique record and return the shared listing's address.
+public fun take_record_with_id<DappKey: copy + drop, CoinType>(
+    _auth:        DappKey,
+    user_storage: &mut UserStorage,
+    record_type:  vector<u8>,
+    record_key:   vector<vector<u8>>,
+    field_names:  vector<vector<u8>>,
+    price:        u64,
+    listed_until: Option<u64>,
+    ctx:          &mut TxContext,
+): address {
     let dapp_key_str = type_info::get_type_name_string<DappKey>();
     error::dapp_key_mismatch(dapp_service::user_storage_dapp_key(user_storage) == dapp_key_str);
     // Listing creation requires the canonical owner — session keys are not permitted.
@@ -1190,6 +1206,7 @@ public fun take_record<DappKey: copy + drop, CoinType>(
         false,
         listed_until,
     );
+    listing_id
 }
 
 /// Restore a Listing's item record back into a UserStorage (cancel listing).
