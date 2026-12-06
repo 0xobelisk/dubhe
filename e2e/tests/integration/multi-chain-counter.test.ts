@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { decodeSuiPrivateKey } from '@mysten/sui/cryptography';
 import { SuiClient, type SuiTransactionBlockResponse } from '@mysten/sui/client';
 import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
@@ -38,6 +39,7 @@ import {
 import { expect, it } from 'vitest';
 import { dubheConfig } from '../../counter.config';
 import { sleep } from './setup';
+import { dubheReceipts, prepareNear } from './near-counter';
 
 const run = promisify(execFile);
 const root = path.resolve(__dirname, '../..');
@@ -389,11 +391,14 @@ async function prepareSolana(rootDir: string, rpc: string, indexUrl: string) {
   };
 }
 
-const includeSolana = process.env.DUBHE_SOLANA_E2E === '1';
+const includeNear = process.env.DUBHE_NEAR_E2E === '1';
+const includeSolana = includeNear || process.env.DUBHE_SOLANA_E2E === '1';
 
 it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
-  'deploys, writes, indexes and isolates one Counter schema on Sui and EVM' +
-    (includeSolana ? ' and Solana' : ''),
+  'deploys, writes, indexes and isolates one Counter schema on ' +
+    ['Sui', 'EVM', ...(includeSolana ? ['Solana'] : []), ...(includeNear ? ['NEAR'] : [])].join(
+      ', '
+    ),
   async () => {
     const temp = await mkdtemp(path.join(tmpdir(), 'dubhe-multi-chain-'));
     const suiRpc = localEndpoint(process.env.DUBHE_SUI_RPC ?? 'http://127.0.0.1:9000');
@@ -404,7 +409,7 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
       : undefined;
     const database = path.join(temp, 'index.sqlite');
     let index = new MultiChainIndex(database);
-    const server = createIndexServer(index);
+    const server = createIndexServer({ getRecord: (query) => index.getRecord(query) });
     try {
       await new Promise<void>((resolve, reject) =>
         server.once('error', reject).listen(0, '127.0.0.1', resolve)
@@ -440,17 +445,20 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
           path.join(temp, 'solana/counter/Cargo.lock')
         );
       }
-      const [suiResult, evmResult, solanaResult] = await Promise.allSettled([
+      const [suiResult, evmResult, solanaResult, nearResult] = await Promise.allSettled([
         prepareSui(temp, suiRpc, faucet),
         prepareEvm(temp, evmRpc, indexUrl),
-        solanaRpc ? prepareSolana(temp, solanaRpc, indexUrl) : Promise.resolve(undefined)
+        solanaRpc ? prepareSolana(temp, solanaRpc, indexUrl) : Promise.resolve(undefined),
+        includeNear ? prepareNear(root, temp, indexUrl) : Promise.resolve(undefined)
       ]);
       if (suiResult.status === 'rejected') throw suiResult.reason;
       if (evmResult.status === 'rejected') throw evmResult.reason;
       if (solanaResult.status === 'rejected') throw solanaResult.reason;
+      if (nearResult.status === 'rejected') throw nearResult.reason;
       const sui = suiResult.value;
       const evm = evmResult.value;
       const solana = solanaResult.value;
+      const near = nearResult.value;
 
       const manifestFile = path.join(temp, 'dubhe.deployments.json');
       await writeDeploymentManifest(
@@ -458,7 +466,8 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
         createDeploymentManifest(dubheConfig.name, resources, [
           sui.deployment,
           evm.deployment,
-          ...(solana ? [solana.deployment] : [])
+          ...(solana ? [solana.deployment] : []),
+          ...(near ? [near.deployment] : [])
         ])
       );
       const manifest = await readDeploymentManifest(manifestFile);
@@ -471,6 +480,10 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
       const solanaEntry = solana && getDeployment(manifest, 'solana', solana.deployment.chainId);
       const solanaSource = solana && solanaEntry && solana.source(solanaEntry);
       const solanaProgram = solana && solanaEntry && solana.program(solanaEntry);
+      const nearEntry = near && getDeployment(manifest, 'near', near.deployment.chainId);
+      const nearContract = near && nearEntry && near.contract(nearEntry);
+      const nearSource = near && nearEntry && near.source(nearEntry);
+      const nearQuery = near && nearEntry && { ...nearEntry, resource: 'value', owner: near.owner };
       const suiQuery = { ...suiEntry, resource: 'value', owner: sui.address };
       const solanaQuery = solana &&
         solanaEntry && { ...solanaEntry, resource: 'value', owner: solana.owner };
@@ -478,7 +491,10 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
       await evmContract.write({ name: 'inc' });
       const secondEvm = await evmContract.write({ name: 'inc' });
 
-      const firstSolana = await solanaProgram?.write('value', Uint8Array.of(0));
+      const [firstSolana, firstNear] = await Promise.all([
+        solanaProgram?.write('value', Uint8Array.of(0)),
+        nearContract?.write({ method: 'inc' })
+      ]);
       async function catchUp(expected: string, solanaValue = '1') {
         const deadline = Date.now() + (solanaSource ? 75_000 : 15_000);
         let observed: Record<string, string | boolean | undefined>;
@@ -520,6 +536,116 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
         transaction: secondEvm.transactionHash
       });
       expect(await evmContract.readResource('value', evm.address)).toEqual({ value: '2' });
+
+      if (near && nearEntry && nearSource && nearContract && nearQuery && firstNear) {
+        const { DatabaseSync } = createRequire(process.execPath)(
+          'node:sqlite'
+        ) as typeof import('node:sqlite');
+        async function waitForNearValue(source: typeof nearSource, value: string) {
+          const deadline = Date.now() + 120_000;
+          do {
+            await index.sync(source);
+            if (index.getRecord(nearQuery)?.value.value === value) return;
+            await sleep(200);
+          } while (Date.now() < deadline);
+          throw new Error(`NEAR Counter did not reach ${value}`);
+        }
+        function eventRows(transaction: string) {
+          const db = new DatabaseSync(database, { readOnly: true });
+          try {
+            return db
+              .prepare(
+                `
+              SELECT event_id, event_index FROM events
+              WHERE chain = 'near' AND chain_id = ? AND deployment = ? AND transaction_id = ?
+              ORDER BY length(height), height, event_index, event_id
+            `
+              )
+              .all(nearEntry.chainId, nearEntry.address, transaction);
+          } finally {
+            db.close();
+          }
+        }
+        const [firstReceipt] = dubheReceipts(firstNear, nearEntry.address);
+        expect(firstReceipt).toBeDefined();
+        await waitForNearValue(
+          near.source(nearEntry, 24, await near.receiptHeight(firstReceipt)),
+          '1'
+        );
+        expect(await nearContract.query('value', near.owner)).toMatchObject({
+          value: { value: '1' },
+          transaction: firstNear.transaction.hash
+        });
+        expect(await nearContract.readResource('value', near.owner)).toEqual({ value: '1' });
+        expect(
+          await query.getRecord({ ...nearQuery, chainId: nearEntry.chainId + '-other' })
+        ).toBeNull();
+        expect(await query.getRecord({ ...nearQuery, address: 'other.' + near.owner })).toBeNull();
+
+        const multiple = await nearContract.write({
+          method: 'inc_twice',
+          gas: 100_000_000_000_000n
+        });
+        const receipts = dubheReceipts(multiple, nearEntry.address);
+        expect(new Set(receipts.map(({ id }) => id)).size).toBe(2);
+        const heights: number[] = await Promise.all(
+          receipts.map((receipt) => near.receiptHeight(receipt))
+        );
+        const ordered = receipts
+          .map((receipt, i) => ({ receipt, height: heights[i] }))
+          .sort((a, b) => a.height - b.height);
+        expect(ordered[0].height).toBeLessThan(ordered[1].height);
+        await waitForNearValue(near.source(nearEntry, 12, ordered[0].height), '2');
+        expect(eventRows(multiple.transaction.hash)).toEqual([
+          { event_id: ordered[0].receipt.id, event_index: 0 }
+        ]);
+
+        index.close();
+        index = new MultiChainIndex(database);
+        await waitForNearValue(near.source(nearEntry, 12, ordered[1].height), '3');
+        expect(index.getRecord(nearQuery)).toMatchObject({
+          value: { value: '3' },
+          transaction: multiple.transaction.hash,
+          receipt: ordered[1].receipt.id
+        });
+        expect(await nearContract.readResource('value', near.owner)).toEqual({ value: '3' });
+        const expectedRows = ordered.map(({ receipt }) => ({
+          event_id: receipt.id,
+          event_index: 0
+        }));
+        expect(eventRows(multiple.transaction.hash)).toEqual(expectedRows);
+
+        // Replay the original finalized blocks to test receipt deduplication independently of the cursor.
+        const db = new DatabaseSync(database);
+        try {
+          db.prepare(
+            "UPDATE cursors SET next_height = ? WHERE chain = 'near' AND chain_id = ? AND deployment = ?"
+          ).run(ordered[0].height.toString(), nearEntry.chainId, nearEntry.address);
+        } finally {
+          db.close();
+        }
+        index.close();
+        index = new MultiChainIndex(database);
+        const replay = {
+          ...near.source(nearEntry, 12, ordered[1].height),
+          start: BigInt(ordered[0].height)
+        };
+        do {
+          const result = await index.sync(replay);
+          expect(result.indexed).toBe(0);
+          if (!result.progressed) break;
+        } while (true);
+        expect(eventRows(multiple.transaction.hash)).toEqual(expectedRows);
+        expect(index.getRecord(nearQuery)?.value.value).toBe('3');
+        expect((await query.getRecord(suiQuery))?.value.value).toBe('1');
+        expect((await evmContract.query('value', evm.address))?.value.value).toBe('2');
+        if (solanaQuery) expect((await query.getRecord(solanaQuery))?.value.value).toBe('1');
+        console.info(
+          `NEAR transaction ${multiple.transaction.hash} indexed both receipts in blocks ${ordered
+            .map(({ height }) => height)
+            .join(', ')}`
+        );
+      }
 
       await sui.increment();
       const thirdSui = await sui.increment();
@@ -568,6 +694,7 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
           })
         ).toBeNull();
       }
+
       index.close();
       index = new MultiChainIndex(database);
       if (solanaSource && solanaQuery) {
@@ -576,6 +703,7 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
       }
       expect((await index.sync(suiSource)).indexed).toBe(0);
       expect((await index.sync(evmSource)).indexed).toBe(0);
+      if (nearQuery) expect((await query.getRecord(nearQuery))?.value.value).toBe('3');
       expect(index.getRecord(suiQuery)?.value.value).toBe('3');
       expect(
         index.getRecord({ ...evmEntry, resource: 'value', owner: evm.address })?.value.value

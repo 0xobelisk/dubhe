@@ -53,3 +53,20 @@ If the validator's faucet is unavailable, start it with `--mint <local-keypair-p
 `@0xobelisk/client/deployment` creates and validates a versioned manifest with the resource schema fingerprint, chain and network, deployment address and transaction, and the first checkpoint, block or slot to index. Use `readDeploymentManifest` and `writeDeploymentManifest` from `@0xobelisk/client/indexer` to load and save it. The fixture reloads the manifest before constructing the three index sources.
 
 `@0xobelisk/client/solana` sends native instructions via an injected signer, reads the program-derived account, and queries the shared index. `createSolanaSource` indexes successful Dubhe logs from finalized slots. Records are scoped by chain, network and deployment. The test writes a different value to each chain, increments only Solana, then verifies the three records and persisted cursors after reopening SQLite.
+
+## NEAR and the four-chain Counter regression
+
+`dubhe generate --target near --config-path e2e/counter.config.ts` emits Borsh storage bindings and NEP-297 events in `e2e/near/counter/src/codegen.rs`. The Counter contract implements its business methods and exposes the generated reader through `dubhe_read`. Install Rust with the `wasm32-unknown-unknown` target to compile the contract.
+
+`@0xobelisk/client/near` uses an injected signer for deployment and writes, and reads state and record queries through `createNearRpc` and the shared index API. For the index, supply a NEAR RPC plus a finalized block feed with receipt execution outcomes, such as NEAR Data. Standard NEAR JSON-RPC supplies and verifies canonical block headers. The receipt feed supplies actual contract logs and their originating transaction hashes. The indexer checks the block hash and emitting account, accepts successful receipts, and atomically commits events and its block cursor. The identity is receipt ID plus log index within a deployment, while records also retain the originating transaction hash.
+
+Start the Sui, Anvil and Solana nodes as above. Prepare a funded NEAR fixture payer with an Ed25519 key in a JSON file containing `accountId` and `privateKey` (PKCS#8 PEM). The payer must be able to create and fund a named subaccount. Use a local NEAR sandbox with a compatible receipt feed or a testnet payer and these public endpoints:
+
+```sh
+DUBHE_MULTICHAIN_E2E=1 DUBHE_NEAR_E2E=1 \
+DUBHE_NEAR_CHAIN_ID=testnet DUBHE_NEAR_RPC=https://test.rpc.fastnear.com \
+DUBHE_NEAR_DATA=https://testnet.neardata.xyz DUBHE_NEAR_SIGNER_FILE=/path/to/payer.json \
+pnpm --filter dubhe-e2e-test test:integration tests/integration/multi-chain-counter.test.ts
+```
+
+`DUBHE_NEAR_DATA_KEY` can supply a bearer token for the feed. For a local sandbox, use its RPC URL and a local receipt feed instead of the testnet URLs. The fixture creates a fresh NEAR contract account for each run. After the first receipt of a two-receipt transaction has been indexed, the fixture closes SQLite and opens it again before indexing the second receipt. It then forces both blocks to replay and verifies that exactly one row exists for each receipt and that the other three chains' values are unchanged.

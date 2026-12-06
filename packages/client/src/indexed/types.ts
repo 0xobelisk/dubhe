@@ -1,12 +1,17 @@
 import { base58 } from '@scure/base';
 
-export type Chain = 'sui' | 'evm' | 'solana';
+const chains = ['sui', 'evm', 'solana', 'near'] as const;
+export type Chain = (typeof chains)[number];
+
+export function isChain(value: unknown): value is Chain {
+  return chains.some((chain) => chain === value);
+}
 
 export interface Deployment {
   chain: Chain;
-  /** EVM chain ID in decimal, or the Sui/Solana genesis hash. */
+  /** EVM chain ID in decimal, Sui/Solana genesis hash, or NEAR network ID. */
   chainId: string;
-  /** EVM contract address, original Sui package ID or Solana program ID. */
+  /** EVM contract address, original Sui package ID, Solana program ID or NEAR account ID. */
   address: string;
 }
 
@@ -29,10 +34,21 @@ export interface RecordQuery extends Deployment {
 export interface IndexedRecord {
   value: RecordValue;
   transaction: string;
+  receipt?: string;
   height: string;
 }
 
 export function normalizeAddress(chain: Chain, address: string): string {
+  if (chain === 'near') {
+    if (
+      address.length >= 2 &&
+      address.length <= 64 &&
+      /^[a-z0-9]+(?:[-_.][a-z0-9]+)*$/.test(address)
+    ) {
+      return address;
+    }
+    throw new Error(`Invalid NEAR account ID: ${address}`);
+  }
   if (chain === 'solana') {
     try {
       const bytes = base58.decode(address);
@@ -51,12 +67,14 @@ export function normalizeAddress(chain: Chain, address: string): string {
 }
 
 export function normalizeDeployment(deployment: Deployment): Deployment {
-  if (deployment.chain !== 'sui' && deployment.chain !== 'evm' && deployment.chain !== 'solana') {
+  if (!isChain(deployment.chain)) {
     throw new Error('Unsupported chain');
   }
   const validChainId =
     deployment.chain === 'evm'
       ? /^[1-9][0-9]*$/.test(deployment.chainId)
+      : deployment.chain === 'near'
+      ? /^[a-z0-9]+(?:[-_.][a-z0-9]+)*$/.test(deployment.chainId)
       : /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(deployment.chainId);
   if (!validChainId) throw new Error(`Invalid ${deployment.chain} chain ID`);
   return { ...deployment, address: normalizeAddress(deployment.chain, deployment.address) };

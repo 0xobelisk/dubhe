@@ -12,3 +12,4 @@ export type {
 } from '../indexed/types';
 export { readDeploymentManifest, writeDeploymentManifest } from './manifest';
 export { createSolanaSource } from './solana';
+export { createNearDataReader, createNearSource, type NearDataBlock } from './near';

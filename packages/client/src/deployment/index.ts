@@ -1,6 +1,7 @@
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import {
+  isChain,
   normalizeAddress,
   normalizeDeployment,
   resourceSchemas,
@@ -10,7 +11,7 @@ import {
 } from '../indexed/types';
 
 interface DeploymentPointer extends Deployment {
-  /** First Sui checkpoint, EVM block or Solana slot to index, inclusive. */
+  /** First checkpoint, block or slot to index, inclusive. */
   startHeight: string;
   transaction: string;
 }
@@ -30,7 +31,11 @@ export interface SolanaDeployment extends DeploymentPointer {
   chain: 'solana';
 }
 
-export type DeploymentEntry = SuiDeployment | EvmDeployment | SolanaDeployment;
+export interface NearDeployment extends DeploymentPointer {
+  chain: 'near';
+}
+
+export type DeploymentEntry = SuiDeployment | EvmDeployment | SolanaDeployment | NearDeployment;
 
 export interface DeploymentManifest {
   version: 1;
@@ -76,7 +81,7 @@ function string(value: unknown, field: string): string {
 function parseEntry(value: unknown): DeploymentEntry {
   const entry = object(value);
   const chain = entry.chain;
-  if (chain !== 'sui' && chain !== 'evm' && chain !== 'solana') {
+  if (!isChain(chain)) {
     throw new Error('Unsupported deployment chain');
   }
   const normalized = normalizeDeployment({
@@ -105,7 +110,7 @@ function parseEntry(value: unknown): DeploymentEntry {
       dappStorageId: normalizeAddress('sui', string(entry.dappStorageId, 'dappStorageId'))
     };
   }
-  return chain === 'evm' ? { ...pointer, chain } : { ...pointer, chain };
+  return { ...pointer, chain };
 }
 
 export function parseDeploymentManifest(input: unknown): DeploymentManifest {

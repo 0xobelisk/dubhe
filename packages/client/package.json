@@ -38,6 +38,11 @@
       "import": "./dist/solana/index.mjs",
       "require": "./dist/solana/index.js"
     },
+    "./near": {
+      "types": "./dist/near/index.d.ts",
+      "import": "./dist/near/index.mjs",
+      "require": "./dist/near/index.js"
+    },
     "./sui": {
       "source": "./src/sui/index.ts",
       "import": "./dist/sui/index.mjs",

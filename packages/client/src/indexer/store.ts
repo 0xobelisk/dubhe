@@ -11,6 +11,8 @@ import {
 
 export interface IndexedEvent {
   transaction: string;
+  /** A NEAR receipt is independently executed and numbered within its originating transaction. */
+  receipt?: string;
   index: number;
   height: bigint;
   resource: string;
@@ -41,6 +43,41 @@ function recordKey(query: RecordQuery) {
   ] as const;
 }
 
+const createEvents = `
+  CREATE TABLE IF NOT EXISTS events (
+    chain TEXT, chain_id TEXT, deployment TEXT, event_id TEXT, event_index INTEGER,
+    transaction_id TEXT NOT NULL, height TEXT NOT NULL, resource TEXT NOT NULL,
+    owner TEXT NOT NULL, change_json TEXT NOT NULL,
+    PRIMARY KEY (chain, chain_id, deployment, event_id, event_index)
+  ) STRICT;
+`;
+
+function upgradeEventIdentity(db: SQLite.DatabaseSync) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const events = db.prepare('PRAGMA table_info(events)').all();
+    if (events.length && !events.some(({ name }) => name === 'event_id')) {
+      db.exec(`
+        ALTER TABLE events RENAME TO legacy_events;
+        ${createEvents}
+        INSERT INTO events
+        SELECT chain, chain_id, deployment, transaction_id, event_index,
+               transaction_id, height, resource, owner, change_json
+        FROM legacy_events;
+        DROP TABLE legacy_events;
+      `);
+    } else db.exec(createEvents);
+    const records = db.prepare('PRAGMA table_info(records)').all();
+    if (!records.some(({ name }) => name === 'receipt_id')) {
+      db.exec('ALTER TABLE records ADD COLUMN receipt_id TEXT');
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 export class MultiChainIndex {
   private readonly db: SQLite.DatabaseSync;
 
@@ -53,17 +90,18 @@ export class MultiChainIndex {
         chain TEXT, chain_id TEXT, deployment TEXT, next_height TEXT NOT NULL,
         PRIMARY KEY (chain, chain_id, deployment)
       ) STRICT;
-      CREATE TABLE IF NOT EXISTS events (
-        chain TEXT, chain_id TEXT, deployment TEXT, transaction_id TEXT, event_index INTEGER,
-        height TEXT NOT NULL, resource TEXT NOT NULL, owner TEXT NOT NULL, change_json TEXT NOT NULL,
-        PRIMARY KEY (chain, chain_id, deployment, transaction_id, event_index)
-      ) STRICT;
       CREATE TABLE IF NOT EXISTS records (
         chain TEXT, chain_id TEXT, deployment TEXT, resource TEXT, owner TEXT,
-        value_json TEXT NOT NULL, transaction_id TEXT NOT NULL, height TEXT NOT NULL,
+        value_json TEXT NOT NULL, transaction_id TEXT NOT NULL, height TEXT NOT NULL, receipt_id TEXT,
         PRIMARY KEY (chain, chain_id, deployment, resource, owner)
       ) STRICT;
     `);
+    try {
+      upgradeEventIdentity(this.db);
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
   }
 
   close() {
@@ -74,15 +112,20 @@ export class MultiChainIndex {
     const row = this.db
       .prepare(
         `
-      SELECT value_json, transaction_id, height FROM records
+      SELECT value_json, transaction_id, height, receipt_id FROM records
       WHERE chain = ? AND chain_id = ? AND deployment = ? AND resource = ? AND owner = ?
     `
       )
       .get(...recordKey(query)) as
-      | { value_json: string; transaction_id: string; height: string }
+      | { value_json: string; transaction_id: string; height: string; receipt_id: string | null }
       | undefined;
     return row
-      ? { value: JSON.parse(row.value_json), transaction: row.transaction_id, height: row.height }
+      ? {
+          value: JSON.parse(row.value_json),
+          transaction: row.transaction_id,
+          height: row.height,
+          ...(row.receipt_id && { receipt: row.receipt_id })
+        }
       : null;
   }
 
@@ -136,14 +179,15 @@ export class MultiChainIndex {
     const inserted = this.db
       .prepare(
         `
-      INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (chain, chain_id, deployment, transaction_id, event_index) DO NOTHING
+      INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (chain, chain_id, deployment, event_id, event_index) DO NOTHING
     `
       )
       .run(
         ...deploymentKey(deployment),
-        event.transaction,
+        event.receipt ?? event.transaction,
         event.index,
+        event.transaction,
         event.height.toString(),
         event.resource,
         key[4],
@@ -177,12 +221,19 @@ export class MultiChainIndex {
     this.db
       .prepare(
         `
-      INSERT INTO records VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO records VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (chain, chain_id, deployment, resource, owner) DO UPDATE SET
-        value_json = excluded.value_json, transaction_id = excluded.transaction_id, height = excluded.height
+        value_json = excluded.value_json, transaction_id = excluded.transaction_id,
+        height = excluded.height, receipt_id = excluded.receipt_id
     `
       )
-      .run(...key, JSON.stringify(value), event.transaction, event.height.toString());
+      .run(
+        ...key,
+        JSON.stringify(value),
+        event.transaction,
+        event.height.toString(),
+        event.receipt ?? null
+      );
     return 1;
   }
 }

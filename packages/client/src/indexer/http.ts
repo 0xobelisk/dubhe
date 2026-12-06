@@ -1,8 +1,8 @@
 import { createServer } from 'node:http';
-import type { RecordQuery } from '../indexed/types';
+import { isChain, type RecordQuery } from '../indexed/types';
 import type { MultiChainIndex } from './store';
 
-export function createIndexServer(index: MultiChainIndex) {
+export function createIndexServer(index: Pick<MultiChainIndex, 'getRecord'>) {
   return createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost');
     if (request.method !== 'GET' || url.pathname !== '/record') {
@@ -15,12 +15,7 @@ export function createIndexServer(index: MultiChainIndex) {
     const address = url.searchParams.get('address');
     const resource = url.searchParams.get('resource');
     const owner = url.searchParams.get('owner') ?? undefined;
-    if (
-      (chain !== 'sui' && chain !== 'evm' && chain !== 'solana') ||
-      !chainId ||
-      !address ||
-      !resource
-    ) {
+    if (!isChain(chain) || !chainId || !address || !resource) {
       response.writeHead(400).end();
       return;
     }
