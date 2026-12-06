@@ -1,0 +1,5 @@
+foundry.toml
+src/codegen/
+cache/
+out/
+broadcast/

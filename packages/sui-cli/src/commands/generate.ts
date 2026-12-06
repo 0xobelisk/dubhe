@@ -1,12 +1,12 @@
 import type { CommandModule } from 'yargs';
-import { codegen, loadConfig, DubheConfig } from '@0xobelisk/sui-common';
+import { codegen, codegenEvm, generateFromConfig } from '@0xobelisk/sui-common';
 import chalk from 'chalk';
-import path from 'node:path';
 import { handlerExit } from './shell';
 import { getDefaultNetwork } from '../utils';
 
 type Options = {
   'config-path'?: string;
+  target?: 'sui' | 'evm';
   network?: 'mainnet' | 'testnet' | 'devnet' | 'localnet' | 'default';
   mode?: 'user_pays' | 'dapp_subsidizes';
 };
@@ -16,9 +16,15 @@ const commandModule: CommandModule<Options, Options> = {
   // 'schemagen' kept as a deprecated alias for backward compatibility
   aliases: ['schemagen'],
 
-  describe: 'Generate Move code from dubhe.config.ts',
+  describe: 'Generate contract code from dubhe.config.ts',
 
   builder: {
+    target: {
+      type: 'string',
+      choices: ['sui', 'evm'] as const,
+      default: 'sui',
+      desc: 'Chain target'
+    },
     'config-path': {
       type: 'string',
       default: 'dubhe.config.ts',
@@ -38,17 +44,23 @@ const commandModule: CommandModule<Options, Options> = {
     }
   },
 
-  async handler({ 'config-path': configPath, network, mode }) {
+  async handler({ 'config-path': configPath, target, network, mode }) {
     try {
       if (!configPath) throw new Error('Config path is required');
+      if (target === 'evm') {
+        await generateFromConfig(configPath, codegenEvm);
+        console.log(chalk.green('EVM contract code generated.'));
+        handlerExit();
+        return;
+      }
       if (network == 'default') {
         network = await getDefaultNetwork();
         console.log(chalk.yellow(`Use default network: [${network}]`));
       }
-      const dubheConfig = (await loadConfig(configPath)) as DubheConfig;
-      const rootDir = path.dirname(configPath);
       const initialMode: 0 | 1 = mode === 'dapp_subsidizes' ? 0 : 1;
-      await codegen(rootDir, dubheConfig, network, initialMode);
+      await generateFromConfig(configPath, (rootDir, config) =>
+        codegen(rootDir, config, network, initialMode)
+      );
       handlerExit();
     } catch (error: any) {
       console.log(chalk.red('Generate failed!'));

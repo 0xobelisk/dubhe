@@ -6,3 +6,4 @@ export * from './renderMove/generateObjects';
 export * from './renderMove/generateScenes';
 export * from './config';
 export * from './generateLock';
+export { codegenEvm, generateFromConfig } from '@0xobelisk/codegen';

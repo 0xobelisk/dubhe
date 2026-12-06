@@ -4,7 +4,8 @@ export default defineConfig({
   entry: ['src/index.ts'],
   target: 'esnext',
   format: ['esm'],
-  dts: true,
+  dts: { resolve: ['@0xobelisk/codegen'] },
+  noExternal: ['@0xobelisk/codegen'],
   sourcemap: true,
   clean: true,
   minify: true
