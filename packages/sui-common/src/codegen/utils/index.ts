@@ -8,9 +8,12 @@ export * from './config';
 export * from './generateLock';
 export {
   codegenAptos,
+  codegenCosmWasm,
   codegenEvm,
   codegenNear,
   codegenSolana,
   codegenStellar,
+  codegenStarknet,
+  codegenTon,
   generateFromConfig
 } from '@0xobelisk/codegen';

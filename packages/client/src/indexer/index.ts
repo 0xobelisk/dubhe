@@ -15,3 +15,6 @@ export { createSolanaSource } from './solana';
 export { createNearDataReader, createNearSource, type NearDataBlock } from './near';
 export { createAptosSource } from './aptos';
 export { createStellarSource } from './stellar';
+export { createCosmWasmSource } from './cosmwasm';
+export { createStarknetSource } from './starknet';
+export { createTonSource, createTonCenterHistory, type TonHistory } from './ton';

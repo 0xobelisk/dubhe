@@ -18,6 +18,21 @@
   "license": "Apache-2.0",
   "author": "team@obelisk.build",
   "exports": {
+    "./cosmwasm": {
+      "types": "./dist/cosmwasm/index.d.ts",
+      "import": "./dist/cosmwasm/index.mjs",
+      "require": "./dist/cosmwasm/index.js"
+    },
+    "./starknet": {
+      "types": "./dist/starknet/index.d.ts",
+      "import": "./dist/starknet/index.mjs",
+      "require": "./dist/starknet/index.js"
+    },
+    "./ton": {
+      "types": "./dist/ton/index.d.ts",
+      "import": "./dist/ton/index.mjs",
+      "require": "./dist/ton/index.js"
+    },
     "./aptos": {
       "types": "./dist/aptos/index.d.ts",
       "import": "./dist/aptos/index.mjs",
@@ -99,6 +114,8 @@
     "@scure/base": "1.2.6",
     "@solana/web3.js": "1.98.4",
     "@stellar/stellar-sdk": "17.5.0",
+    "@ton/core": "0.63.1",
+    "@ton/crypto": "3.3.0",
     "buffer": "6.0.3",
     "dotenv": "^17.2.3"
   },

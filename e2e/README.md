@@ -65,6 +65,51 @@ the value above JavaScript's safe integer range is preserved, and that the
 Anvil record and cursor remain independent. The test uses an Anvil-only
 balance and impersonation override for the local account.
 
+## CosmWasm, Starknet and TON Counter
+
+Use the shared `e2e/counter64.config.ts` with `dubhe generate --target cosmwasm`,
+`--target starknet`, or `--target ton`. Pass
+`--config-path e2e/counter64.config.ts` to each command and run the generated
+contract through the target toolchain. These targets accept one owner-scoped
+resource containing a single `u64` field named `value`.
+
+- **CosmWasm.** Build the generated crate with a CosmWasm-compatible toolchain.
+  When using the verified Rust 1.95.0 recipe below, rebuild the standard library
+  as well so it does not bring in Wasm features rejected by `wasmd` v0.54.12.
+  Start a local node with a funded `wasm` account. Set
+  `DUBHE_COSMWASM_RPC`, `DUBHE_COSMWASM_MNEMONIC_FILE`,
+  `DUBHE_COSMWASM_WASM` and `DUBHE_COSMWASM_E2E=1`. Override
+  `DUBHE_COSMWASM_GAS_PRICE` if the node uses a denomination other than
+  `ustake`. The index matches successful transaction results to their committed blocks.
+- **Starknet.** Run `scarb build` in the generated project. Set
+  `DUBHE_STARKNET_RPC` to a funded local Starknet Devnet, point
+  `DUBHE_STARKNET_SIERRA` and `DUBHE_STARKNET_CASM` at the
+  `.contract_class.json` and `.compiled_contract_class.json` artifacts, and set
+  `DUBHE_STARKNET_E2E=1`. The index uses receipt event positions and waits for
+  L1 acceptance by default. The devnet fixture opts into L2 acceptance.
+- **TON.** Set `DUBHE_TON_E2E=1` to compile Tolk and run it in TON Sandbox,
+  including a malformed message that bounces. Production callers can inject
+  a wallet adapter that waits for the destination transaction. The TON Center
+  reader checks masterchain inclusion and resumes the account's transaction history by logical time.
+
+```sh
+pnpm --filter dubhe-e2e-test test:integration tests/integration/extra-chain-counter.test.ts
+```
+
+From the generated CosmWasm directory:
+
+```sh
+rustup component add rust-src --toolchain 1.95.0
+RUSTC_BOOTSTRAP=1 \
+RUSTFLAGS="-C target-cpu=mvp -C target-feature=-reference-types,-multivalue,-bulk-memory -C link-arg=--compress-relocations" \
+cargo +1.95.0 -Zbuild-std=std,panic_abort build --release --target wasm32-unknown-unknown
+```
+
+The fixture can enable any combination of the three targets. They share a
+deployment manifest and SQLite index. Each live value is compared with a
+chain-scoped SDK query over HTTP, and two writes are recovered once after each
+index restart.
+
 ## Add Solana to the Counter regression
 
 The same `e2e/counter.config.ts` generates Solana account and event bindings with `dubhe generate --target solana --config-path e2e/counter.config.ts`. The generated Rust crate lives in `e2e/solana/counter`. Its Counter instruction uses the generated bindings to store a record in a program-derived account and emit the new value. Solana supports unkeyed user and global resources with unsigned integer, boolean and address fields.

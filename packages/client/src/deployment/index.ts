@@ -43,13 +43,28 @@ export interface StellarDeployment extends DeploymentPointer {
   chain: 'stellar';
 }
 
+export interface CosmWasmDeployment extends DeploymentPointer {
+  chain: 'cosmwasm';
+}
+
+export interface StarknetDeployment extends DeploymentPointer {
+  chain: 'starknet';
+}
+
+export interface TonDeployment extends DeploymentPointer {
+  chain: 'ton';
+}
+
 export type DeploymentEntry =
   | SuiDeployment
   | EvmDeployment
   | SolanaDeployment
   | NearDeployment
   | AptosDeployment
-  | StellarDeployment;
+  | StellarDeployment
+  | CosmWasmDeployment
+  | StarknetDeployment
+  | TonDeployment;
 
 export interface DeploymentManifest {
   version: 1;

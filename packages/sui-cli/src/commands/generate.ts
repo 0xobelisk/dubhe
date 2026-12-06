@@ -2,10 +2,13 @@ import type { CommandModule } from 'yargs';
 import {
   codegen,
   codegenAptos,
+  codegenCosmWasm,
   codegenEvm,
   codegenNear,
   codegenSolana,
   codegenStellar,
+  codegenStarknet,
+  codegenTon,
   generateFromConfig
 } from '@0xobelisk/sui-common';
 import chalk from 'chalk';
@@ -14,7 +17,16 @@ import { getDefaultNetwork } from '../utils';
 
 type Options = {
   'config-path'?: string;
-  target?: 'sui' | 'evm' | 'solana' | 'near' | 'aptos' | 'stellar';
+  target?:
+    | 'sui'
+    | 'evm'
+    | 'solana'
+    | 'near'
+    | 'aptos'
+    | 'stellar'
+    | 'cosmwasm'
+    | 'starknet'
+    | 'ton';
   network?: 'mainnet' | 'testnet' | 'devnet' | 'localnet' | 'default';
   mode?: 'user_pays' | 'dapp_subsidizes';
 };
@@ -29,7 +41,17 @@ const commandModule: CommandModule<Options, Options> = {
   builder: {
     target: {
       type: 'string',
-      choices: ['sui', 'evm', 'solana', 'near', 'aptos', 'stellar'] as const,
+      choices: [
+        'sui',
+        'evm',
+        'solana',
+        'near',
+        'aptos',
+        'stellar',
+        'cosmwasm',
+        'starknet',
+        'ton'
+      ] as const,
       default: 'sui',
       desc: 'Chain target'
     },
@@ -61,7 +83,10 @@ const commandModule: CommandModule<Options, Options> = {
           solana: codegenSolana,
           near: codegenNear,
           aptos: codegenAptos,
-          stellar: codegenStellar
+          stellar: codegenStellar,
+          cosmwasm: codegenCosmWasm,
+          starknet: codegenStarknet,
+          ton: codegenTon
         }[target];
         await generateFromConfig(configPath, generator);
         console.log(chalk.green(`${target.toUpperCase()} contract code generated.`));
