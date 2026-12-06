@@ -171,7 +171,7 @@ async function prepareSui(dir: string): Promise<Fixture> {
   };
 }
 
-async function prepareEvm(dir: string, indexUrl: string): Promise<Fixture> {
+async function compileEvm(dir: string): Promise<string> {
   const project = path.join(dir, 'evm', dubheConfig.name);
   const compiler = process.env.DUBHE_SOLC_BIN ? ['--use', process.env.DUBHE_SOLC_BIN] : [];
   await run(process.env.DUBHE_FORGE_BIN ?? 'forge', ['build', '--root', project, ...compiler], {
@@ -180,8 +180,21 @@ async function prepareEvm(dir: string, indexUrl: string): Promise<Fixture> {
   const artifact = JSON.parse(
     await readFile(path.join(project, 'out/GuildInventory.sol/GuildInventory.json'), 'utf8')
   );
-  const rpc = createEvmRpc(localEndpoint(process.env.DUBHE_EVM_RPC ?? 'http://127.0.0.1:8545'));
+  return artifact.bytecode.object;
+}
+
+async function prepareEvm(
+  bytecode: string,
+  indexUrl: string,
+  endpoint: string,
+  finalized = false
+): Promise<Fixture> {
+  const rpc = createEvmRpc(localEndpoint(endpoint), (input, init) =>
+    fetch(input, { ...init, signal: AbortSignal.timeout(20_000) })
+  );
   const [owner, recipient] = await rpc<string[]>('eth_accounts');
+  if (!owner || !recipient)
+    throw new Error('The EVM fixture requires two funded local dev accounts');
   const chainId = BigInt(await rpc<string>('eth_chainId')).toString();
   const client = createEvmClient({
     chainId,
@@ -191,7 +204,7 @@ async function prepareEvm(dir: string, indexUrl: string): Promise<Fixture> {
     indexUrl,
     signer: { address: owner, sendTransaction: (tx) => rpc<string>('eth_sendTransaction', [tx]) }
   });
-  const result = await client.deploy(artifact.bytecode.object);
+  const result = await client.deploy(bytecode);
   const address = result.deployment.address;
   const contract = client.contract(address);
   const recipientContract = createEvmClient({
@@ -219,7 +232,7 @@ async function prepareEvm(dir: string, indexUrl: string): Promise<Fixture> {
       fromBlock: result.block,
       resources,
       structs,
-      confirmations: 0n
+      ...(finalized ? {} : { confirmations: 0n })
     }),
     owner,
     recipient,
@@ -292,7 +305,16 @@ it.runIf(process.env.DUBHE_GUILD_E2E === '1')(
       ]);
       await codegen(dir, dubheConfig, 'localnet');
       await codegenEvm(dir, dubheConfig);
-      const fixtures = [await prepareSui(dir), await prepareEvm(dir, indexUrl)];
+      const bytecode = await compileEvm(dir);
+      const fixtures = [
+        await prepareSui(dir),
+        await prepareEvm(bytecode, indexUrl, process.env.DUBHE_EVM_RPC ?? 'http://127.0.0.1:8545')
+      ];
+      if (process.env.DUBHE_GUILD_POLKADOT_RPC) {
+        fixtures.push(
+          await prepareEvm(bytecode, indexUrl, process.env.DUBHE_GUILD_POLKADOT_RPC, true)
+        );
+      }
       const entries = fixtures.map((f) => f.deployment);
       const file = path.join(dir, 'dubhe.deployments.json');
       await writeDeploymentManifest(
@@ -343,7 +365,7 @@ it.runIf(process.env.DUBHE_GUILD_E2E === '1')(
       };
       const sync = async (fixture: Fixture, expected: number) => {
         let count = 0;
-        for (let attempt = 0; attempt < 80; attempt++) {
+        for (let attempt = 0; attempt < 180; attempt++) {
           const result = await index!.sync(fixture.source);
           count += result.indexed;
           if (count >= expected) {
@@ -394,10 +416,10 @@ it.runIf(process.env.DUBHE_GUILD_E2E === '1')(
       const sqlite = new DatabaseSync(db);
       try {
         const events = sqlite.prepare(
-          'SELECT record_key, change_json FROM events WHERE chain = ? AND transaction_id = ? ORDER BY event_index'
+          'SELECT record_key, change_json FROM events WHERE chain = ? AND chain_id = ? AND transaction_id = ? ORDER BY event_index'
         );
         for (const f of fixtures) {
-          expect(events.all(f.deployment.chain, transfers.get(f)!)).toEqual([
+          expect(events.all(f.deployment.chain, f.deployment.chainId, transfers.get(f)!)).toEqual([
             { record_key: JSON.stringify(first), change_json: JSON.stringify({ kind: 'delete' }) },
             {
               record_key: JSON.stringify(first),
@@ -439,7 +461,7 @@ it.runIf(process.env.DUBHE_GUILD_E2E === '1')(
         await assertRecord(f, f.recipient, first, repaired(i));
         await assertRecord(f, f.owner, other, shield);
         console.info(
-          `${f.deployment.chain} Guild transfer ${transfers.get(
+          `${f.deployment.chain} / ${f.deployment.chainId} Guild transfer ${transfers.get(
             f
           )} replayed with zero duplicate events`
         );

@@ -82,6 +82,11 @@ the same inventory from chain history into a fresh database. Pass the same
 `resources` and `structs` to the manifest, SDK and index sources. Record queries
 take the ordered key tuple `[season_id, item_id]` in addition to the owner.
 
+Set `DUBHE_GUILD_POLKADOT_RPC` to the loopback Ethereum JSON-RPC endpoint of
+a local Revive dev node to include Polkadot Hub in the same run. The fixture
+reuses the Solidity artifact, requires two funded dev accounts exposed by the
+RPC adapter, and indexes the Hub from finalized blocks.
+
 ## CosmWasm, Starknet and TON Counter
 
 Use the shared `e2e/counter64.config.ts` with `dubhe generate --target cosmwasm`,
