@@ -1,19 +1,24 @@
 import { execFile } from 'node:child_process';
-import { cp, readFile } from 'node:fs/promises';
+import { cp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { Address, Keypair, Networks, rpc, xdr } from '@stellar/stellar-sdk';
-import { createClient, stellarChainId } from '@0xobelisk/client/stellar';
+import { createClient, stellarChainId, type RecordValue } from '@0xobelisk/client/stellar';
 import type { StellarDeployment } from '@0xobelisk/client/deployment';
 import { createStellarSource, type MultiChainIndex } from '@0xobelisk/client/indexer';
-import { codegenStellar } from '@0xobelisk/sui-common';
+import { codegenStellar, type DubheConfig } from '@0xobelisk/sui-common';
 import { expect } from 'vitest';
 import { dubheConfig } from '../../counter.config';
 import { sleep } from './setup';
 
 const run = promisify(execFile);
 
-export async function prepareStellar(root: string, temp: string, indexUrl?: string) {
+export async function prepareStellar(
+  root: string,
+  temp: string,
+  indexUrl?: string,
+  appConfig: DubheConfig = dubheConfig
+) {
   const config = process.env;
   const endpoint = new URL(config.DUBHE_STELLAR_RPC ?? 'http://127.0.0.1:8000/rpc');
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname);
@@ -33,10 +38,17 @@ export async function prepareStellar(root: string, temp: string, indexUrl?: stri
   const owner = payer.publicKey();
   await server.requestAirdrop(owner, config.DUBHE_STELLAR_FRIENDBOT);
 
-  const project = path.join(temp, 'stellar', dubheConfig.name);
-  await cp(path.join(root, 'stellar/counter/src/lib.rs'), path.join(project, 'src/lib.rs'));
-  await codegenStellar(temp, dubheConfig);
-  await cp(path.join(root, 'stellar/counter/Cargo.lock'), path.join(project, 'Cargo.lock'));
+  const project = path.join(temp, 'stellar', appConfig.name);
+  await cp(
+    path.join(root, 'stellar', appConfig.name, 'src/lib.rs'),
+    path.join(project, 'src/lib.rs')
+  );
+  await codegenStellar(temp, appConfig);
+  const lock = await readFile(path.join(root, 'stellar/counter/Cargo.lock'), 'utf8');
+  await writeFile(
+    path.join(project, 'Cargo.lock'),
+    lock.replace('name = "counter"', 'name = "' + appConfig.name + '"')
+  );
   const target = path.join(project, 'target');
   await run(
     config.DUBHE_STELLAR_CARGO_BIN ?? 'cargo',
@@ -44,22 +56,25 @@ export async function prepareStellar(root: string, temp: string, indexUrl?: stri
     { cwd: project, timeout: 300_000 }
   );
   const wasm = await readFile(
-    path.join(target, 'wasm32v1-none', 'release', dubheConfig.name + '.wasm')
+    path.join(target, 'wasm32v1-none', 'release', appConfig.name + '.wasm')
   );
-  const resources = dubheConfig.resources!;
-  const client = createClient({
-    server,
-    networkPassphrase,
-    resources,
-    indexUrl,
-    signer: {
-      publicKey: owner,
-      signTransaction(transaction) {
-        transaction.sign(payer);
-        return transaction;
+  const { resources = {}, structs } = appConfig;
+  const clientFor = (payer: Keypair) =>
+    createClient({
+      server,
+      networkPassphrase,
+      resources,
+      structs,
+      indexUrl,
+      signer: {
+        publicKey: payer.publicKey(),
+        signTransaction(transaction) {
+          transaction.sign(payer);
+          return transaction;
+        }
       }
-    }
-  });
+    });
+  const client = clientFor(payer);
   const publication = await client.deploy(wasm);
   return {
     server,
@@ -72,13 +87,19 @@ export async function prepareStellar(root: string, temp: string, indexUrl?: stri
       transaction: publication.transaction
     } satisfies StellarDeployment,
     contract: (entry: StellarDeployment) => client.contract(entry.address),
+    async fundedSigner(entry: StellarDeployment) {
+      const signer = Keypair.random();
+      await server.requestAirdrop(signer.publicKey(), config.DUBHE_STELLAR_FRIENDBOT);
+      return { owner: signer.publicKey(), contract: clientFor(signer).contract(entry.address) };
+    },
     source: (entry: StellarDeployment) =>
       createStellarSource({
         server,
         chainId: entry.chainId,
         address: entry.address,
         fromLedger: BigInt(entry.startHeight),
-        resources
+        resources,
+        structs
       }),
     inc: (entry: StellarDeployment) =>
       client.contract(entry.address).write('inc', [Address.fromString(owner).toScVal()])
@@ -88,15 +109,19 @@ export async function prepareStellar(root: string, temp: string, indexUrl?: stri
 export async function verifyStellarArchive(
   fixture: Awaited<ReturnType<typeof prepareStellar>>,
   index: MultiChainIndex,
-  value: string
+  {
+    resource,
+    key,
+    value
+  }: { resource: string; key?: readonly (string | boolean)[]; value: RecordValue }
 ) {
   const { owner, server, deployment } = fixture;
   const contract = fixture.contract(deployment);
   const source = fixture.source(deployment);
-  const query = { ...deployment, resource: 'value', owner };
-  const live = await contract.inspectResource('value', owner);
+  const query = { ...deployment, resource, owner, key };
+  const live = await contract.inspectResource(resource, owner, key);
   if (!live) throw new Error('The Stellar test record was already archived');
-  expect(live.value).toEqual({ value });
+  expect(live.value).toEqual(value);
   const { sequence } = await server.getLatestLedger();
   const remaining = live.liveUntilLedger - sequence;
   if (remaining > 150 || remaining < 1) {
@@ -110,18 +135,18 @@ export async function verifyStellarArchive(
   for (;;) {
     if (
       (await server.getLatestLedger()).sequence > live.liveUntilLedger &&
-      (await contract.inspectResource('value', owner)) === null
+      (await contract.inspectResource(resource, owner, key)) === null
     )
       break;
     if (Date.now() >= deadline) throw new Error('The Stellar persistent entry did not archive');
     await sleep(700);
   }
-  expect(index.getRecord(query)?.value).toEqual({ value });
-  expect(await contract.readResource('value', owner)).toBeNull();
-  const restored = await contract.restoreResource('value', owner);
+  expect(index.getRecord(query)?.value).toEqual(value);
+  expect(await contract.readResource(resource, owner, key)).toBeNull();
+  const restored = await contract.restoreResource(resource, owner, key);
   expect(restored.ledger).toBeGreaterThan(BigInt(live.liveUntilLedger));
-  const after = await contract.inspectResource('value', owner);
-  expect(after?.value).toEqual({ value });
+  const after = await contract.inspectResource(resource, owner, key);
+  expect(after?.value).toEqual(value);
   expect(after?.liveUntilLedger).toBeGreaterThan(live.liveUntilLedger);
   const progress = Date.now() + 30_000;
   let count = 0;

@@ -35,6 +35,7 @@ import { createdObject, localEndpoint, publishSuiApp } from './sui-local-app';
 import { prepareAptosGuild } from './aptos-guild';
 import { prepareSolanaGuild } from './solana-guild';
 import { prepareNearGuild } from './near-guild';
+import { prepareStellarGuild } from './stellar-guild';
 import { prepareAptos } from './aptos-counter';
 import { sleep } from './setup';
 
@@ -73,6 +74,7 @@ export interface Fixture {
     firstReceipt: string;
     secondReceipt: string;
   }>;
+  beforeRepair?(key: Item, other: Item, value: Values, index: MultiChainIndex): Promise<void>;
   repair(key: Item, armor: string): Promise<string>;
   sourceThroughRepair?(transaction: string): EventSource;
   transfer(key: Item): Promise<string>;
@@ -303,6 +305,7 @@ const includeSuiEvm = process.env.DUBHE_GUILD_E2E === '1';
 const includeAptos = process.env.DUBHE_GUILD_APTOS_E2E === '1';
 const includeSolana = process.env.DUBHE_GUILD_SOLANA_E2E === '1';
 const includeNear = process.env.DUBHE_GUILD_NEAR_E2E === '1';
+const includeStellar = process.env.DUBHE_GUILD_STELLAR_E2E === '1';
 
 it.runIf(includeAptos)(
   'preserves unkeyed Aptos Counter deployments and indexing',
@@ -332,7 +335,7 @@ it.runIf(includeAptos)(
   240_000
 );
 
-it.runIf(includeSuiEvm || includeAptos || includeSolana || includeNear)(
+it.runIf(includeSuiEvm || includeAptos || includeSolana || includeNear || includeStellar)(
   'updates and transfers exactly one keyed Guild weapon and replays without duplicating it',
   async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'dubhe-guild-'));
@@ -371,7 +374,9 @@ it.runIf(includeSuiEvm || includeAptos || includeSolana || includeNear)(
       }
       if (includeAptos) fixtures.push(await prepareAptosGuild(root, dir, indexUrl));
       if (includeSolana) fixtures.push(await prepareSolanaGuild(root, dir, indexUrl));
-      if (includeNear) fixtures.push(await prepareNearGuild(root, dir, indexUrl));
+      if (includeStellar) fixtures.push(await prepareStellarGuild(root, dir, indexUrl));
+      // Run NEAR first after deploying it last to limit idle public blocks in its backfill.
+      if (includeNear) fixtures.unshift(await prepareNearGuild(root, dir, indexUrl));
       const entries = fixtures.map((f) => f.deployment);
       const file = path.join(dir, 'dubhe.deployments.json');
       await writeDeploymentManifest(
@@ -490,6 +495,7 @@ it.runIf(includeSuiEvm || includeAptos || includeSolana || includeNear)(
         await f.mint(other, shield);
         await sync(f, 2);
         await assertRecord(f, f.owner, first, blade);
+        await f.beforeRepair?.(first, other, blade, index!);
         await f.repair(first, (90 + i).toString());
         await sync(f, 1);
         await assertRecord(f, f.owner, first, repaired(i));
@@ -528,7 +534,7 @@ it.runIf(includeSuiEvm || includeAptos || includeSolana || includeNear)(
       const sqlite = new DatabaseSync(db);
       try {
         const events = sqlite.prepare(
-          'SELECT record_key, change_json FROM events WHERE chain = ? AND chain_id = ? AND transaction_id = ? ORDER BY event_index'
+          'SELECT record_key, change_json FROM events WHERE chain = ? AND chain_id = ? AND transaction_id = ? ORDER BY event_index, rowid'
         );
         for (const f of fixtures) {
           const batch = batches.get(f);
@@ -617,5 +623,5 @@ it.runIf(includeSuiEvm || includeAptos || includeSolana || includeNear)(
       await rm(dir, { recursive: true, force: true });
     }
   },
-  includeNear ? 900_000 : 480_000
+  includeNear ? 1_200_000 : includeStellar ? 660_000 : 480_000
 );

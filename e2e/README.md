@@ -65,7 +65,7 @@ the value above JavaScript's safe integer range is preserved, and that the
 Anvil record and cursor remain independent. The test uses an Anvil-only
 balance and impersonation override for the local account.
 
-## Guild inventory on Sui, EVM, Aptos, Solana and NEAR
+## Guild inventory on Sui, EVM, Aptos, Solana, NEAR and Stellar
 
 Run against the same local Sui RPC/faucet and Anvil setup as the Counter fixture:
 
@@ -128,6 +128,20 @@ removes the sender's record and writes the recipient's record in one receipt.
 The test also creates two weapons in separate receipts of one transaction,
 reopens SQLite between them, checks both receipt IDs, and replays finalized
 history into an empty database.
+
+For Stellar Guild, use the short-TTL local Soroban network from the Stellar
+archive section below and enable the Guild flag:
+
+```sh
+DUBHE_GUILD_STELLAR_E2E=1 pnpm --filter dubhe-e2e-test test:integration tests/integration/guild-inventory.test.ts
+```
+
+The fixture archives and restores the exact persistent ledger key for the
+selected weapon. Restoration preserves its value and adds no index event.
+The test updates its armor after restoration, transfers the weapon, and
+compares both on-chain owners against a replay and an empty index rebuild.
+Enable the Sui/EVM, Aptos, Solana, NEAR, and Stellar Guild flags together
+to exercise the same schema across six deployments.
 
 ## CosmWasm, Starknet and TON Counter
 

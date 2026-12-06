@@ -45,7 +45,7 @@ it.runIf(process.env.DUBHE_STELLAR_ARCHIVE_E2E === '1')(
       const { archivedAfter, restoredAt, transaction } = await verifyStellarArchive(
         stellar,
         index,
-        '1'
+        { resource: 'value', value: { value: '1' } }
       );
       index.close();
       index = new MultiChainIndex(db);
