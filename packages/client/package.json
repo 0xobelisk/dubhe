@@ -18,6 +18,11 @@
   "license": "Apache-2.0",
   "author": "team@obelisk.build",
   "exports": {
+    "./obelisk": {
+      "types": "./dist/obelisk/index.d.ts",
+      "import": "./dist/obelisk/index.mjs",
+      "require": "./dist/obelisk/index.js"
+    },
     "./aptos": {
       "types": "./dist/aptos/index.d.ts",
       "import": "./dist/aptos/index.mjs",

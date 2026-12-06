@@ -15,3 +15,4 @@ export { createSolanaSource } from './solana';
 export { createNearDataReader, createNearSource, type NearDataBlock } from './near';
 export { createAptosSource } from './aptos';
 export { createStellarSource } from './stellar';
+export { createObeliskSource } from './obelisk';

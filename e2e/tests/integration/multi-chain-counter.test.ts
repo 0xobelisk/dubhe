@@ -13,6 +13,7 @@ import { SuiGrpcClient } from '@mysten/sui-v2/grpc';
 import { codegen, codegenEvm, codegenSolana } from '@0xobelisk/sui-common';
 import { Connection, Keypair, LAMPORTS_PER_SOL } from '@solana/web3.js';
 import { createClient as createSolanaClient } from '@0xobelisk/client/solana';
+import { createClient as createObeliskClient, createObeliskRpc } from '@0xobelisk/client/obelisk';
 import {
   assertDeploymentSchema,
   createDeploymentManifest,
@@ -30,6 +31,7 @@ import {
   createEvmSource,
   createIndexClient,
   createIndexServer,
+  createObeliskSource,
   createSuiSource,
   createSolanaSource,
   readDeploymentManifest,
@@ -69,7 +71,7 @@ function localEndpoint(value: string): string {
   return url.href;
 }
 
-async function prepareSui(rootDir: string, rpc: string, faucet: string) {
+async function prepareSui(rootDir: string, rpc: string, faucet: string, schema = resources) {
   const sui = new SuiClient({ url: rpc });
   const signer = new Ed25519Keypair();
   const address = signer.toSuiAddress();
@@ -157,9 +159,19 @@ async function prepareSui(rootDir: string, rpc: string, faucet: string) {
     return result;
   }
 
-  async function call(target: `${string}::${string}::${string}`, objects: string[]) {
+  async function call(
+    target: `${string}::${string}::${string}`,
+    objects: string[],
+    value?: bigint
+  ) {
     const transaction = new Transaction();
-    transaction.moveCall({ target, arguments: objects.map((id) => transaction.object(id)) });
+    transaction.moveCall({
+      target,
+      arguments: [
+        ...objects.map((id) => transaction.object(id)),
+        ...(value === undefined ? [] : [transaction.pure.u64(value)])
+      ]
+    });
     const result = await sui.signAndExecuteTransaction({
       signer,
       transaction,
@@ -184,6 +196,7 @@ async function prepareSui(rootDir: string, rpc: string, faucet: string) {
   return {
     address,
     increment: () => call(`${packageId}::counter_system::inc`, [userStorage]),
+    setCounter: (value: bigint) => call(`${packageId}::counter_system::set`, [userStorage], value),
     deployment: {
       chain: 'sui',
       chainId: info.chainId,
@@ -202,7 +215,7 @@ async function prepareSui(rootDir: string, rpc: string, faucet: string) {
         frameworkPackageIds: entry.frameworkPackageIds,
         fromCheckpoint: BigInt(entry.startHeight),
         checkpointsPerPoll: 64,
-        resources
+        resources: schema
       })
   };
 }
@@ -548,7 +561,7 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
         stellarValue = '1'
       ) {
         const deadline = Date.now() + (solanaSource ? 75_000 : 15_000);
-        let observed: Record<string, string | undefined> = {};
+        let observed: Record<string, string | boolean | undefined> = {};
         do {
           await Promise.all([
             observed.sui !== expected && index.sync(suiSource),
@@ -837,4 +850,129 @@ it.runIf(process.env.DUBHE_MULTICHAIN_E2E === '1')(
     }
   },
   includeSolana ? 660_000 : 240_000
+);
+
+it.runIf(process.env.DUBHE_OBELISK_E2E === '1')(
+  'deploys the same Counter schema to Sui and Obelisk and resumes missed finalized writes',
+  async () => {
+    const poc = process.env.DUBHE_OBELISK_POC_DIR;
+    if (!poc) throw new Error('Set DUBHE_OBELISK_POC_DIR to the checkout used to build Obelisk');
+    const { dubheConfig: shared } = createRequire(process.execPath)(
+      path.resolve(poc, 'dubhe/dubhe.config.ts')
+    ) as { dubheConfig: Parameters<typeof codegen>[1] };
+    const schema = shared.resources!;
+    const suiRpc = localEndpoint(process.env.DUBHE_SUI_RPC ?? 'http://127.0.0.1:9000');
+    const faucet = localEndpoint(process.env.DUBHE_SUI_FAUCET ?? 'http://127.0.0.1:9123');
+    const rpc = createObeliskRpc(
+      localEndpoint(process.env.DUBHE_OBELISK_RPC ?? 'http://127.0.0.1:47100')
+    );
+    const keypair = new Ed25519Keypair();
+    const temp = await mkdtemp(path.join(tmpdir(), 'dubhe-obelisk-'));
+    const database = path.join(temp, 'index.sqlite');
+    let index = new MultiChainIndex(database);
+    const server = createIndexServer({ getRecord: (query) => index.getRecord(query) });
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing index HTTP address');
+      const indexUrl = `http://127.0.0.1:${address.port}/record`;
+      const obelisk = createObeliskClient({
+        rpc,
+        indexUrl,
+        chainId: process.env.DUBHE_OBELISK_CHAIN_ID ?? 'dubhe-localnet-0',
+        signer: {
+          publicKey: keypair.getPublicKey().toRawBytes(),
+          sign: (bytes) => keypair.sign(bytes)
+        }
+      });
+      await cp(
+        path.join(poc, 'dubhe/src/counter/sources/systems'),
+        path.join(temp, 'src/counter/sources/systems'),
+        { recursive: true }
+      );
+      await cp(path.join(root, '../framework/src/dubhe'), path.join(temp, 'src/dubhe'), {
+        recursive: true
+      });
+      await codegen(temp, shared, 'localnet');
+      const sui = await prepareSui(temp, suiRpc, faucet, schema);
+      const deployed = await obelisk.deployCounter();
+      const file = path.join(temp, 'dubhe.deployments.json');
+      await writeDeploymentManifest(
+        file,
+        createDeploymentManifest(shared.name, schema, [sui.deployment, deployed.deployment])
+      );
+      const manifest = await readDeploymentManifest(file);
+      assertDeploymentSchema(manifest, shared.name, schema);
+      const entry = getDeployment(manifest, 'obelisk', deployed.deployment.chainId);
+      const source = createObeliskSource({
+        ...entry,
+        rpc,
+        resources: schema,
+        fromHeight: BigInt(entry.startHeight),
+        blocksPerPoll: 1
+      });
+      const suiEntry = getDeployment(manifest, 'sui', sui.deployment.chainId);
+      const suiSource = sui.source(suiEntry);
+      const suiQuery = { ...suiEntry, resource: 'counter', owner: sui.address };
+      const query = createIndexClient(indexUrl);
+      await sui.setCounter(11n);
+      const until = Date.now() + 45_000;
+      while (index.getRecord(suiQuery)?.value.value !== '11') {
+        await index.sync(suiSource);
+        if (Date.now() >= until) throw new Error('Sui index did not reach the Counter write');
+        await sleep(100);
+      }
+      expect((await index.sync(source)).indexed).toBe(1);
+      expect((await obelisk.query(entry, deployed.owner))?.value.value).toBe('7');
+
+      const [first, second] = await (async () => {
+        index.close();
+        try {
+          const first = await obelisk.setCounter(8n);
+          const second = await obelisk.setCounter(9007199254740993n);
+          return [first, second] as const;
+        } finally {
+          index = new MultiChainIndex(database);
+        }
+      })();
+      let indexed = 0;
+      for (;;) {
+        const page = await index.sync(source);
+        indexed += page.indexed;
+        if (!page.progressed) break;
+      }
+      expect(indexed).toBe(2);
+      expect(await obelisk.query(entry, deployed.owner)).toMatchObject({
+        value: { value: '9007199254740993' },
+        transaction: second.transaction,
+        height: second.height.toString()
+      });
+      expect((await obelisk.readCounter())?.value.value).toBe('9007199254740993');
+      expect((await query.getRecord(suiQuery))?.value.value).toBe('11');
+      const { DatabaseSync } = createRequire(process.execPath)(
+        'node:sqlite'
+      ) as typeof import('node:sqlite');
+      const db = new DatabaseSync(database, { readOnly: true });
+      try {
+        expect(
+          db
+            .prepare(
+              "SELECT transaction_id FROM events WHERE chain = 'obelisk' AND height <> ? ORDER BY rowid"
+            )
+            .all(entry.startHeight)
+        ).toEqual([{ transaction_id: first.transaction }, { transaction_id: second.transaction }]);
+      } finally {
+        db.close();
+      }
+      expect((await index.sync(source)).indexed).toBe(0);
+      console.info(
+        `Obelisk finalized ${first.transaction} and ${second.transaction}; Sui remained at 11`
+      );
+    } finally {
+      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+      index.close();
+      await rm(temp, { recursive: true, force: true });
+    }
+  },
+  360_000
 );

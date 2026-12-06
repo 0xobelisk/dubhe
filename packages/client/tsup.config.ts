@@ -2,6 +2,7 @@ import { defineConfig } from 'tsup';
 
 export default defineConfig({
   entry: {
+    'obelisk/index': 'src/obelisk/index.ts',
     'aptos/index': 'src/aptos/index.ts',
     'stellar/index': 'src/stellar/index.ts',
     'solana/index': 'src/solana/index.ts',

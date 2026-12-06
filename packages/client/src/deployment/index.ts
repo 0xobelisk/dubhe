@@ -43,13 +43,18 @@ export interface StellarDeployment extends DeploymentPointer {
   chain: 'stellar';
 }
 
+export interface ObeliskDeployment extends DeploymentPointer {
+  chain: 'obelisk';
+}
+
 export type DeploymentEntry =
   | SuiDeployment
   | EvmDeployment
   | SolanaDeployment
   | NearDeployment
   | AptosDeployment
-  | StellarDeployment;
+  | StellarDeployment
+  | ObeliskDeployment;
 
 export interface DeploymentManifest {
   version: 1;
