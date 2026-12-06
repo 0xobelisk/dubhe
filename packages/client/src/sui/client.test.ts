@@ -91,7 +91,7 @@ describe('createClient', () => {
           schemas: ['Counter'],
           systems: ['counter_system']
         },
-        dubheSchemaId: '0x456',
+        dappStorageId: '0x456',
         options: {
           enableBatchOptimization: true,
           cacheTimeout: 10000,
@@ -103,7 +103,7 @@ describe('createClient', () => {
       const client = createClient(fullConfig);
 
       expect(client).toBeDefined();
-      expect(client.dubheSchemaId).toBe('0x456');
+      expect(client.dappStorageId).toBe('0x456');
       expect(client.options?.enableBatchOptimization).toBe(true);
       expect(client.options?.cacheTimeout).toBe(10000);
     });

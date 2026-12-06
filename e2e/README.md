@@ -1,1 +1,126 @@
-# dubhe-e2e-tests
+# Dubhe end-to-end tests
+
+## EVM Counter
+
+From the repository root after building the workspace packages:
+
+```sh
+node packages/sui-cli/dist/dubhe.js generate --target evm --config-path e2e/counter.config.ts
+forge test --root e2e/evm/counter
+```
+
+The generator writes Solidity storage and events to `evm/<name>/src/codegen` beside the config. The Counter's `inc` operation lives in `e2e/evm/counter/src/Counter.sol` and uses those bindings to update the caller's resource.
+
+To deploy to a local Anvil node, start `anvil` in a separate terminal and use one of the unlocked addresses it prints:
+
+```sh
+forge create --root e2e/evm/counter src/Counter.sol:Counter \
+  --rpc-url http://127.0.0.1:8545 --unlocked --from <anvil-account-address> --broadcast
+```
+
+The EVM generator supports unkeyed user and global resources with unsigned integer, boolean or address fields. Generation rejects other config features before writing Solidity.
+
+## Sui + EVM Counter with one index
+
+The EVM SDK is available at `@0xobelisk/client/evm`. It deploys compiled EVM bytecode, sends calls through an injected signer, and reads the supported generated resources. Set `indexUrl` to the indexer's `/record` endpoint to query the same records through the index. The Sui SDK exposes `createIndexClient` for the same endpoint.
+
+`@0xobelisk/client/indexer` runs on Node 22.13+ and stores events, materialized records, and cursors in SQLite. Construct a `MultiChainIndex`, register your deployment using `createSuiSource` or `createEvmSource`, call `index.sync(source)` periodically to fetch one bounded page per source, and serve reads using `createIndexServer(index)`. Start each source at its deployment checkpoint or block. Queries specify the chain, chain ID, deployment address, resource and, for user resources, owner. Integer fields are returned as decimal strings on both chains.
+
+The indexer supports unkeyed user and global resources with the scalar types supported by the EVM generator. Sui ingestion uses gRPC checkpoints and the configured framework packages. EVM ingestion uses finalized blocks by default and the deployment's event logs. Confirmation-based polling is also available for networks without a finalized block tag. The existing GraphQL and gRPC Sui services remain separate entry points.
+
+To run the dual-chain regression, start a local `sui start --force-regenesis --with-faucet` and a local `anvil` in separate terminals. With Sui CLI and Foundry on PATH, run from the repository root:
+
+```sh
+DUBHE_MULTICHAIN_E2E=1 pnpm --filter dubhe-e2e-test test:integration tests/integration/multi-chain-counter.test.ts
+```
+
+In PowerShell, set `$env:DUBHE_MULTICHAIN_E2E = '1'` before running the `pnpm` command. Defaults are Sui RPC port `9000`, Sui faucet port `9123`, and Anvil port `8545`. Use `DUBHE_SUI_RPC`, `DUBHE_SUI_FAUCET`, and `DUBHE_EVM_RPC` to override them. `DUBHE_SUI_FRAMEWORK_DIR` can point at a local copy of the pinned Sui framework package for an offline dependency build.
+
+## Add Solana to the Counter regression
+
+The same `e2e/counter.config.ts` generates Solana account and event bindings with `dubhe generate --target solana --config-path e2e/counter.config.ts`. The generated Rust crate lives in `e2e/solana/counter`. Its Counter instruction uses the generated bindings to store a record in a program-derived account and emit the new value. Solana supports unkeyed user and global resources with unsigned integer, boolean and address fields.
+
+Install Agave's Solana CLI and SBF build tools, then start `solana-test-validator` alongside Sui and Anvil. To run all three deployments from the same config:
+
+```sh
+DUBHE_MULTICHAIN_E2E=1 DUBHE_SOLANA_E2E=1 pnpm --filter dubhe-e2e-test test:integration tests/integration/multi-chain-counter.test.ts
+```
+
+The Solana RPC defaults to `http://127.0.0.1:8899`. Use `DUBHE_SOLANA_RPC` to override it. Set `DUBHE_SOLANA_TOOLS_VERSION=v1.48` to select the tested SBF toolchain, or point `DUBHE_SOLANA_PLATFORM_TOOLS` at an extracted copy of that toolchain. PowerShell users set these variables through `$env:` before running `pnpm`.
+
+If the validator's faucet is unavailable, start it with `--mint <local-keypair-public-key>` and point `DUBHE_SOLANA_FUNDED_KEYPAIR` at the matching local test keypair file.
+
+`@0xobelisk/client/deployment` creates and validates a versioned manifest with the resource schema fingerprint, chain and network, deployment address and transaction, and the first checkpoint, block or slot to index. Use `readDeploymentManifest` and `writeDeploymentManifest` from `@0xobelisk/client/indexer` to load and save it. The fixture reloads the manifest before constructing the three index sources.
+
+`@0xobelisk/client/solana` sends native instructions via an injected signer, reads the program-derived account, and queries the shared index. `createSolanaSource` indexes successful Dubhe logs from finalized slots. Records are scoped by chain, network and deployment. The test writes a different value to each chain, increments only Solana, then verifies the three records and persisted cursors after reopening SQLite.
+
+## NEAR and the four-chain Counter regression
+
+`dubhe generate --target near --config-path e2e/counter.config.ts` emits Borsh storage bindings and NEP-297 events in `e2e/near/counter/src/codegen.rs`. The Counter contract implements its business methods and exposes the generated reader through `dubhe_read`. Install Rust with the `wasm32-unknown-unknown` target to compile the contract.
+
+`@0xobelisk/client/near` uses an injected signer for deployment and writes, and reads state and record queries through `createNearRpc` and the shared index API. For the index, supply a NEAR RPC plus a finalized block feed with receipt execution outcomes, such as NEAR Data. Standard NEAR JSON-RPC supplies and verifies canonical block headers. The receipt feed supplies actual contract logs and their originating transaction hashes. The indexer checks the block hash and emitting account, accepts successful receipts, and atomically commits events and its block cursor. The identity is receipt ID plus log index within a deployment, while records also retain the originating transaction hash.
+
+Start the Sui, Anvil and Solana nodes as above. Prepare a funded NEAR fixture payer with an Ed25519 key in a JSON file containing `accountId` and `privateKey` (PKCS#8 PEM). The payer must be able to create and fund a named subaccount. Use a local NEAR sandbox with a compatible receipt feed or a testnet payer and these public endpoints:
+
+```sh
+DUBHE_MULTICHAIN_E2E=1 DUBHE_NEAR_E2E=1 \
+DUBHE_NEAR_CHAIN_ID=testnet DUBHE_NEAR_RPC=https://test.rpc.fastnear.com \
+DUBHE_NEAR_DATA=https://testnet.neardata.xyz DUBHE_NEAR_SIGNER_FILE=/path/to/payer.json \
+pnpm --filter dubhe-e2e-test test:integration tests/integration/multi-chain-counter.test.ts
+```
+
+`DUBHE_NEAR_DATA_KEY` can supply a bearer token for the feed. For a local sandbox, use its RPC URL and a local receipt feed instead of the testnet URLs. The fixture creates a fresh NEAR contract account for each run. After the first receipt of a two-receipt transaction has been indexed, the fixture closes SQLite and opens it again before indexing the second receipt. It then forces both blocks to replay and verifies that exactly one row exists for each receipt and that the other three chains' values are unchanged.
+
+## Aptos and the five-chain Counter regression
+
+`dubhe generate --target aptos --config-path e2e/counter.config.ts` writes Move resource, view and module-event bindings to `e2e/aptos/counter/sources/codegen`. The Counter's `inc` entry point calls those bindings. Aptos supports unkeyed user and global resources with unsigned integer, boolean and address fields.
+
+The shared Aptos adapter at `@0xobelisk/client/aptos` takes the existing `Dubhe` SDK instance from `@0xobelisk/aptos-client`. The fixture compiles the generated Move package with the same `compilePackage` and `getPackageBytesToPublish` helpers used by the Aptos CLI's publish and upgrade commands. The adapter reuses the SDK's signing, publication, view and entry-function methods. The deployment manifest records the publisher address, publication transaction and ledger version.
+
+Start `aptos node run-localnet --no-txn-stream` alongside the other four networks. Use Aptos CLI 9.6.0 for the pinned Move framework in this fixture. Set the NEAR variables from the four-chain setup and run:
+
+```sh
+DUBHE_MULTICHAIN_E2E=1 DUBHE_APTOS_E2E=1 \
+pnpm --filter dubhe-e2e-test test:integration tests/integration/multi-chain-counter.test.ts
+```
+
+The Aptos fullnode and faucet default to `http://127.0.0.1:8080/v1` and `http://127.0.0.1:8081`. Override them with `DUBHE_APTOS_RPC` and `DUBHE_APTOS_FAUCET`. `DUBHE_APTOS_BIN` selects the Aptos CLI executable and `DUBHE_APTOS_FRAMEWORK_DIR` can point to a local checkout of the pinned `aptos-move/framework/aptos-framework` directory.
+
+Use `--epoch-duration-ms 3600000` with `sui start --force-regenesis --with-faucet` to keep the Sui deployment checkpoint available throughout a local five-chain run.
+
+`createAptosSource` reads committed transactions from the deployment's ledger version in bounded pages. It checks the chain ID and contiguous versions before committing events, and filters by the publishing account and generated module event type. The fixture checks the Aptos view and index, verifies that queries against another chain ID, deployment address or owner return empty, and reopens SQLite to verify the persisted result.
+
+## Stellar and the six-chain Counter regression
+
+`dubhe generate --target stellar --config-path e2e/counter.config.ts` generates Soroban persistent storage and events in `e2e/stellar/counter/src/codegen.rs`. The fixture builds the Rust contract with `cargo` and the `wasm32v1-none` target. The shared scalar resource format supports unsigned integers, booleans and Stellar addresses.
+
+`@0xobelisk/client/stellar` uploads Wasm, deploys and calls contracts through an injected signer. It reads persistent records directly from the ledger and restores an archived record by submitting a `RestoreFootprint` transaction for that record's key. The deployment manifest identifies Stellar networks by the SHA-256 hash of the network passphrase and stores the contract ID and deployment ledger. The indexer reads finalized contract events in ledger order and commits each event by its native event ID.
+
+Start the other five networks as above. Set the NEAR fixture variables and point Stellar at either Quickstart's local RPC or the Stellar public testnet:
+
+```sh
+DUBHE_MULTICHAIN_E2E=1 DUBHE_STELLAR_E2E=1 \
+DUBHE_STELLAR_RPC=https://soroban-testnet.stellar.org \
+pnpm --filter dubhe-e2e-test test:integration tests/integration/multi-chain-counter.test.ts
+```
+
+For a local Quickstart deployment, set `DUBHE_STELLAR_RPC=http://127.0.0.1:8000/rpc`. The fixture uses the standalone passphrase for loopback URLs. `DUBHE_STELLAR_NETWORK` selects a different passphrase and `DUBHE_STELLAR_FRIENDBOT` overrides the funding URL advertised by RPC.
+
+The archive test uses a fresh local network with a short persistent entry lifetime. The following Quickstart command sets the lifetime to 48 ledgers:
+
+```sh
+docker run --rm -p 127.0.0.1:8000:8000 --entrypoint /bin/bash stellar/quickstart:latest -c '
+  find /opt/stellar-default/local -name "*core.cfg" \
+    -exec sed -i \
+      -e "1iTESTING_MINIMUM_PERSISTENT_ENTRY_LIFETIME=48" \
+      -e "1iTESTING_SOROBAN_HIGH_LIMIT_OVERRIDE=true" {} +
+  exec /start --local --limits default
+'
+```
+
+```sh
+DUBHE_STELLAR_ARCHIVE_E2E=1 \
+pnpm --filter dubhe-e2e-test test:integration tests/integration/stellar-archive.test.ts
+```
+
+The archive fixture extends the lifetime of the contract and its Wasm while the record's own TTL expires. It checks that the active ledger read returns empty during archival, restores the exact persistent key, and compares the restored ledger value with the existing indexed value. It also verifies that restoration emits no Counter update and that SQLite retains the same value after reopening.

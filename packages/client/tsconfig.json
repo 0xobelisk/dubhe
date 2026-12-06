@@ -9,7 +9,7 @@
     "declaration": true,
     "declarationDir": "dist",
     "module": "ESNext",
-    "moduleResolution": "node",
+    "moduleResolution": "bundler",
     "strict": true,
     "sourceMap": true,
     "esModuleInterop": true,

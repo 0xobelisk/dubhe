@@ -28,3 +28,5 @@ export type { Dubhe } from '@0xobelisk/sui-client';
 export type { DubheGraphqlClient } from '@0xobelisk/graphql-client';
 export type { DubheECSWorld } from '@0xobelisk/ecs';
 export type { DubheGrpcClient } from '@0xobelisk/grpc-client';
+
+export { createIndexClient } from '../indexed/client';

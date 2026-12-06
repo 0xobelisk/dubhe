@@ -10,6 +10,7 @@ export default defineConfig({
     // cause Vite to look for transitive deps in e2e/node_modules where they
     // don't exist (pnpm strict isolation).
     alias: {
+      '@0xobelisk/codegen': path.resolve(__dirname, '../packages/codegen/src/index.ts'),
       '@0xobelisk/sui-common': path.resolve(__dirname, '../packages/sui-common/src/index.ts')
     }
   },

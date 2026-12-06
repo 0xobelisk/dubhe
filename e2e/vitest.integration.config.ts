@@ -7,6 +7,25 @@ export default defineConfig({
     // resolves transitive deps (debug, find-up, …) from each package's own
     // node_modules regardless of which directory the import originates from.
     alias: {
+      '@0xobelisk/aptos-cli/package': path.resolve(
+        __dirname,
+        '../packages/aptos-cli/src/package.ts'
+      ),
+      '@0xobelisk/aptos-client': path.resolve(__dirname, '../packages/aptos-client/src/index.ts'),
+      '@0xobelisk/client/aptos': path.resolve(__dirname, '../packages/client/src/aptos/index.ts'),
+      '@0xobelisk/client/stellar': path.resolve(__dirname, '../packages/client/src/stellar/index.ts'),
+      '@0xobelisk/client/deployment': path.resolve(
+        __dirname,
+        '../packages/client/src/deployment/index.ts'
+      ),
+      '@0xobelisk/client/solana': path.resolve(__dirname, '../packages/client/src/solana/index.ts'),
+      '@0xobelisk/client/near': path.resolve(__dirname, '../packages/client/src/near/index.ts'),
+      '@0xobelisk/client/evm': path.resolve(__dirname, '../packages/client/src/evm/index.ts'),
+      '@0xobelisk/client/indexer': path.resolve(
+        __dirname,
+        '../packages/client/src/indexer/index.ts'
+      ),
+      '@0xobelisk/codegen': path.resolve(__dirname, '../packages/codegen/src/index.ts'),
       '@0xobelisk/sui-common': path.resolve(__dirname, '../packages/sui-common/src/index.ts'),
       '@0xobelisk/sui-client': path.resolve(__dirname, '../packages/sui-client/src/index.ts')
     }

@@ -18,6 +18,41 @@
   "license": "Apache-2.0",
   "author": "team@obelisk.build",
   "exports": {
+    "./aptos": {
+      "types": "./dist/aptos/index.d.ts",
+      "import": "./dist/aptos/index.mjs",
+      "require": "./dist/aptos/index.js"
+    },
+    "./stellar": {
+      "types": "./dist/stellar/index.d.ts",
+      "import": "./dist/stellar/index.mjs",
+      "require": "./dist/stellar/index.js"
+    },
+    "./deployment": {
+      "types": "./dist/deployment/index.d.ts",
+      "import": "./dist/deployment/index.mjs",
+      "require": "./dist/deployment/index.js"
+    },
+    "./evm": {
+      "types": "./dist/evm/index.d.ts",
+      "import": "./dist/evm/index.mjs",
+      "require": "./dist/evm/index.js"
+    },
+    "./indexer": {
+      "types": "./dist/indexer/index.d.ts",
+      "import": "./dist/indexer/index.mjs",
+      "require": "./dist/indexer/index.js"
+    },
+    "./solana": {
+      "types": "./dist/solana/index.d.ts",
+      "import": "./dist/solana/index.mjs",
+      "require": "./dist/solana/index.js"
+    },
+    "./near": {
+      "types": "./dist/near/index.d.ts",
+      "import": "./dist/near/index.mjs",
+      "require": "./dist/near/index.js"
+    },
     "./sui": {
       "source": "./src/sui/index.ts",
       "import": "./dist/sui/index.mjs",
@@ -54,14 +89,21 @@
     "watch:types": "tsc --watch"
   },
   "dependencies": {
+    "@0xobelisk/aptos-client": "workspace:*",
     "@0xobelisk/ecs": "workspace:*",
     "@0xobelisk/graphql-client": "workspace:*",
     "@0xobelisk/grpc-client": "workspace:*",
     "@0xobelisk/sui-client": "workspace:*",
+    "@mysten/sui-v2": "npm:@mysten/sui@2.39.0",
+    "@noble/hashes": "^1.4.0",
+    "@scure/base": "1.2.6",
+    "@solana/web3.js": "1.98.4",
+    "@stellar/stellar-sdk": "17.5.0",
+    "buffer": "6.0.3",
     "dotenv": "^17.2.3"
   },
   "devDependencies": {
-    "@types/node": "^20.8.7",
+    "@types/node": "^22.16.0",
     "@typescript-eslint/eslint-plugin": "^6.8.0",
     "@typescript-eslint/parser": "^6.8.0",
     "@vitest/coverage-v8": "^1.0.4",
