@@ -160,6 +160,29 @@ expiry, and SQLite restart and rebuild using the chain event stream. The Sui
 test retains pages already read from checkpoints so an epoch change on the
 localnet does not prevent replay.
 
+## Guild protocol billing on EVM
+
+Set `billing: { mode: 'developer_pays' }` in a Dubhe config to generate the
+EVM billing methods. Supply the approved treasury address, per-write rate
+and per-byte rate to the generated base constructor. Rates use the network's
+native gas asset in its smallest unit. The deployer is the sponsor. The SDK
+can send value with `write({ name: 'dubheRecharge' }, { value })`. Each charged
+write moves credit to pending fees. Anyone can call `dubheSettle` to pay those
+fees to the bound treasury, and the sponsor can refund unused credit.
+
+Add the exported `billingResource` as `dubhe_billing` when configuring EVM
+reads and the indexer. The billing record shows the latest movement and
+running balances. Each movement is also present in the indexed event history.
+
+```sh
+DUBHE_GUILD_BILLING_E2E=1 pnpm --dir e2e test:integration tests/integration/guild-billing.test.ts
+```
+
+The public test supports `DUBHE_GUILD_BILLING_E2E=sepolia` or `base-sepolia`.
+Set `DUBHE_BILLING_TESTNET_RPC`, `DUBHE_BILLING_TESTNET_TREASURY` and inject
+`DUBHE_BILLING_TESTNET_KEY` from secure local storage for a funded test wallet.
+The test checks the network ID before sending a transaction.
+
 ## CosmWasm, Starknet and TON Counter
 
 Use the shared `e2e/counter64.config.ts` with `dubhe generate --target cosmwasm`,

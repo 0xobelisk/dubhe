@@ -25,6 +25,10 @@ export async function codegen(
   network?: 'mainnet' | 'testnet' | 'devnet' | 'localnet',
   initialMode: 0 | 1 = 1
 ) {
+  if (config.billing) {
+    if (config.billing.mode !== 'developer_pays') throw new Error('Sui: unsupported billing mode');
+    initialMode = 0;
+  }
   console.log('\n🚀 Starting Code Generation Process...');
   console.log('📋 Project Configuration:');
   console.log(`     └─ Name: ${config.name}`);

@@ -80,6 +80,7 @@ ${fields
 }
 
 export async function codegenStellar(rootDir: string, config: DubheConfig): Promise<void> {
+  if (config.billing) throw new Error('Stellar: protocol billing is not supported yet');
   if (!/^[a-z][a-z0-9_]{0,30}$/.test(config.name)) throw new Error('Invalid Stellar project name');
   for (const section of ['enums', 'objects', 'permits', 'scenes', 'errors'] as const) {
     if (Object.keys(config[section] ?? {}).length) {

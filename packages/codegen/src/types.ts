@@ -74,6 +74,7 @@ export type ErrorEntry = string | ErrorDefinition;
 export type DubheConfig = {
   name: string;
   description: string;
+  billing?: { mode: 'developer_pays' };
   structs?: Record<string, Record<string, SchemaType>>;
   enums?: Record<string, string[]>;
   resources?: Record<string, Component | SchemaType>;

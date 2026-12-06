@@ -18,6 +18,7 @@ export interface EvmTransaction {
   to?: string;
   data: string;
   chainId: string;
+  value?: string;
 }
 
 export interface EvmSigner {
@@ -66,14 +67,17 @@ export function createClient(config: {
     }
   }
 
-  async function send(data: string, to?: string): Promise<Receipt> {
+  async function send(data: string, to?: string, value?: bigint): Promise<Receipt> {
     if (!config.signer) throw new Error('A signer is required to send an EVM transaction');
     if (!/^0x(?:[0-9a-f]{2})+$/i.test(data)) throw new Error('Invalid EVM transaction bytecode');
+    if (value !== undefined && (value < 0n || value >= 1n << 256n))
+      throw new Error('Invalid EVM transaction value');
     await ensureChain();
     const hash = await config.signer.sendTransaction({
       from: normalizeAddress('evm', config.signer.address),
       ...(to ? { to } : {}),
       data,
+      ...(value === undefined ? {} : { value: quantity(value) }),
       chainId: quantity(BigInt(config.chainId))
     });
     for (let attempt = 0; attempt < 120; attempt++) {
@@ -102,10 +106,11 @@ export function createClient(config: {
       const deployment = scope(address);
       return {
         deployment,
-        write(method: Method) {
+        write(method: Method, options?: { value: bigint }) {
           return send(
             encodeStructuredCall(method.name, method.inputs ?? [], method.args ?? []),
-            deployment.address
+            deployment.address,
+            options?.value
           );
         },
         async readResource(resource: string, owner?: string, key: readonly ScalarValue[] = []) {

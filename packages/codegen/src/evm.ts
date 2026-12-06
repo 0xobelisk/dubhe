@@ -1,5 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { billableLeaves } from './billing';
+import { bytesFor, evmBilling } from './evmBilling';
 import { checkAndUpdateLock } from './generateLock';
 import type { Component, DubheConfig } from './types';
 import { validateStructs } from './structs';
@@ -13,7 +15,7 @@ const solidityTypes = new Map([
   ['bool', 'bool'],
   ['address', 'address']
 ]);
-type Field = { name: string; type: string; reference: boolean };
+type Field = { name: string; type: string; reference: boolean; schema: string };
 
 function resolveField(
   name: string,
@@ -21,10 +23,11 @@ function resolveField(
   structs: NonNullable<DubheConfig['structs']>
 ): Field {
   const scalar = solidityTypes.get(type);
-  if (scalar) return { name, type: scalar, reference: false };
-  if (type === 'String') return { name, type: 'string', reference: true };
-  if (type === 'vector<u32>') return { name, type: 'uint32[]', reference: true };
-  if (Object.prototype.hasOwnProperty.call(structs, type)) return { name, type, reference: true };
+  if (scalar) return { name, type: scalar, reference: false, schema: type };
+  if (type === 'String') return { name, type: 'string', reference: true, schema: type };
+  if (type === 'vector<u32>') return { name, type: 'uint32[]', reference: true, schema: type };
+  if (Object.prototype.hasOwnProperty.call(structs, type))
+    return { name, type, reference: true, schema: type };
   throw new Error(`EVM: unsupported type "${type}" for ${name}`);
 }
 
@@ -39,7 +42,13 @@ function validateIdentifier(name: string, location: string): void {
   }
 }
 
-function renderKeyedResource(name: string, definition: Component, fields: Field[]) {
+function renderKeyedResource(
+  name: string,
+  definition: Component,
+  fields: Field[],
+  structs: NonNullable<DubheConfig['structs']>,
+  bill: boolean
+) {
   const keys = (definition.keys ?? []).map((key) =>
     fields.find(({ name }) => name === `field_${key}`)
   );
@@ -67,6 +76,33 @@ function renderKeyedResource(name: string, definition: Component, fields: Field[
   const keyHash = `keccak256(abi.encode(${keyArgs}))`;
   const sender = `store_${name}${senderStorage}[id]`;
   const recipient = `store_${name}[recipient][id]`;
+  const charge = bill
+    ? `_dubheCharge(${values
+        .map(({ name, schema }) => bytesFor(schema, `record.${name}`, structs))
+        .join(' + ')});`
+    : '';
+  const updateFields = bill
+    ? values.flatMap(({ name: field, schema }) =>
+        billableLeaves(schema, [field], structs).map(({ type, path }) => {
+          const method = path.join('_');
+          const member = path.join('.');
+          return `
+
+    function _dubhe_update_${name}_${method}(${keyParams}, ${parameters(
+            [resolveField('value', type, structs)],
+            true
+          )}) internal {
+        ${struct} storage record = store_${name}[msg.sender][${keyHash}];
+        require(record.present, "Missing ${name}");
+        _dubheCharge(${bytesFor(type, 'value', structs)});
+        record.${member} = value;
+        emit DubheSet_${name}(msg.sender, ${keyArgs}, ${values
+            .map(({ name }) => `record.${name}`)
+            .join(', ')});
+    }`;
+        })
+      )
+    : [];
   return `    struct ${struct} {
         bool present;
 ${values.map(({ name, type }) => `        ${type} ${name};`).join('\n')}
@@ -98,12 +134,13 @@ ${values.map(({ name, type }) => `        ${type} ${name};`).join('\n')}
         : `
 
     function _put_${name}(address owner, ${keyParams}, ${struct} memory record) internal {
+        ${charge}
         store_${name}[owner][${keyHash}] = record;
         emit DubheSet_${name}(owner, ${keyArgs}, ${values
             .map(({ name }) => `record.${name}`)
             .join(', ')});
     }`
-    }
+    }${updateFields.join('')}
 
     function _delete_${name}(${keyParams}) internal {
         bytes32 id = ${keyHash};
@@ -119,6 +156,7 @@ ${values.map(({ name, type }) => `        ${type} ${name};`).join('\n')}
         bytes32 id = ${keyHash};
         ${struct} memory record = ${sender};
         require(record.present && !${recipient}.present, "Cannot transfer ${name}");
+        ${charge}
         delete ${sender};
         ${recipient} = record;
         emit DubheDelete_${name}(msg.sender, ${keyArgs});
@@ -133,11 +171,13 @@ ${values.map(({ name, type }) => `        ${type} ${name};`).join('\n')}
 function renderResource(
   name: string,
   resource: NonNullable<DubheConfig['resources']>[string],
-  structs: NonNullable<DubheConfig['structs']>
+  structs: NonNullable<DubheConfig['structs']>,
+  bill: boolean
 ): string {
   validateIdentifier(name, 'resources');
   const definition: Component =
     typeof resource === 'string' ? { fields: { value: resource } } : resource;
+  bill = bill && !definition.global;
 
   if (
     definition.offchain ||
@@ -154,7 +194,7 @@ function renderResource(
     return resolveField(`field_${field}`, type, structs);
   });
   if (fields.length === 0) throw new Error(`EVM: resource "${name}" must have at least one field`);
-  if (definition.keys?.length) return renderKeyedResource(name, definition, fields);
+  if (definition.keys?.length) return renderKeyedResource(name, definition, fields, structs, bill);
 
   const struct = `Resource_${name}`;
   const storage = definition.global
@@ -180,6 +220,13 @@ ${fields.map((field) => `        ${field.type} ${field.name};`).join('\n')}
     }
 
     function _set_${name}(${parameters(fields, true)}) internal {
+        ${
+          bill
+            ? `_dubheCharge(${fields
+                .map(({ name, schema }) => bytesFor(schema, name, structs))
+                .join(' + ')});`
+            : ''
+        }
         ${writeStorage} = ${struct}(true, ${values});
         emit DubheSet_${name}(${callOwner}${values});
     }`;
@@ -188,6 +235,10 @@ ${fields.map((field) => `        ${field.type} ${field.name};`).join('\n')}
 export async function codegenEvm(rootDir: string, config: DubheConfig): Promise<void> {
   validateIdentifier(config.name, 'name');
   validateStructs(config);
+  const billing = config.billing?.mode === 'developer_pays';
+  if (config.billing && !billing) throw new Error('EVM: unsupported billing mode');
+  if (billing && Object.hasOwn(config.resources ?? {}, 'dubhe_billing'))
+    throw new Error('EVM: dubhe_billing is reserved for protocol billing');
   for (const section of ['enums', 'objects', 'permits', 'scenes', 'errors'] as const) {
     if (Object.keys(config[section] ?? {}).length > 0) {
       throw new Error(`EVM: config section "${section}" is not supported yet`);
@@ -203,7 +254,7 @@ export async function codegenEvm(rootDir: string, config: DubheConfig): Promise<
     return `    struct ${name} {\n${members.join('\n')}\n    }`;
   });
   const resources = Object.entries(config.resources ?? {}).map(([name, resource]) =>
-    renderResource(name, resource, structs)
+    renderResource(name, resource, structs, billing)
   );
   checkAndUpdateLock(rootDir, config);
 
@@ -217,7 +268,7 @@ export async function codegenEvm(rootDir: string, config: DubheConfig): Promise<
 pragma solidity ^0.8.24;
 
 abstract contract DubheStorage {
-${[...layouts, ...resources].join('\n\n')}
+${[...layouts, ...resources, ...(billing ? [evmBilling] : [])].join('\n\n')}
 }
 `
   );

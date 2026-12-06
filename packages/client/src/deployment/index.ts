@@ -26,6 +26,13 @@ export interface SuiDeployment extends DeploymentPointer {
 
 export interface EvmDeployment extends DeploymentPointer {
   chain: 'evm';
+  billing?: {
+    mode: 'developer_pays';
+    asset: 'native';
+    treasury: string;
+    baseFee: string;
+    byteFee: string;
+  };
 }
 
 export interface SolanaDeployment extends DeploymentPointer {
@@ -139,6 +146,26 @@ function parseEntry(value: unknown): DeploymentEntry {
       ),
       dappHubId: normalizeAddress('sui', string(entry.dappHubId, 'dappHubId')),
       dappStorageId: normalizeAddress('sui', string(entry.dappStorageId, 'dappStorageId'))
+    };
+  }
+  if (chain === 'evm' && entry.billing !== undefined) {
+    const billing = object(entry.billing);
+    if (billing.mode !== 'developer_pays' || billing.asset !== 'native')
+      throw new Error('Unsupported EVM deployment billing');
+    const treasury = normalizeAddress('evm', string(billing.treasury, 'billing treasury'));
+    const baseFee = string(billing.baseFee, 'billing base fee');
+    const byteFee = string(billing.byteFee, 'billing byte fee');
+    if (
+      /^0x0{40}$/.test(treasury) ||
+      ![baseFee, byteFee].every((fee) => /^(0|[1-9][0-9]{0,77})$/.test(fee)) ||
+      BigInt(baseFee) + BigInt(byteFee) >= 1n << 256n ||
+      (baseFee === '0' && byteFee === '0')
+    )
+      throw new Error('Invalid EVM deployment billing');
+    return {
+      ...pointer,
+      chain,
+      billing: { mode: 'developer_pays', asset: 'native', treasury, baseFee, byteFee }
     };
   }
   return { ...pointer, chain };

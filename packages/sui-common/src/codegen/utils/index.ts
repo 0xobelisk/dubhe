@@ -7,6 +7,7 @@ export * from './renderMove/generateScenes';
 export * from './config';
 export * from './generateLock';
 export {
+  billingResource,
   codegenAptos,
   codegenCosmWasm,
   codegenEvm,
