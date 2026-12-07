@@ -1,12 +1,14 @@
 import type { FieldType, StructuredResourceSchema, Structs } from '@0xobelisk/schema';
 import type { Component } from './types';
+import { billableLeaves, fixedBillingBytes } from './billing';
 
 type Field = [string, FieldType];
 
 export function renderNearKeyed(
   schema: StructuredResourceSchema,
   definition: Component,
-  structs: Structs
+  structs: Structs,
+  billing: boolean
 ) {
   if (
     schema.global ||
@@ -197,6 +199,32 @@ export function renderNearKeyed(
         ','
     )
     .join('\n');
+  const leaves = billing
+    ? schema.fields.flatMap(([field]) =>
+        billableLeaves(definition.fields[field], [`field_${field}`], structs)
+      )
+    : [];
+  const byteSize = (type: string, value: string) => {
+    if (type === 'address')
+      return `super::billing::length_size(${value}.as_str().len()) + ${value}.as_str().len()`;
+    if (type === 'String') return `super::billing::length_size(${value}.len()) + ${value}.len()`;
+    if (type === 'vector<u32>')
+      return `super::billing::length_size(${value}.len()) + 4 * ${value}.len()`;
+    return String(fixedBillingBytes.get(type));
+  };
+  const partial = leaves
+    .map(
+      ({ type, path }) => `
+        pub fn set_${path.join('_')}(key: &Key, value: ${rust(type, type)}) {
+            let mut record = Self::load(&env::predecessor_account_id(), key).expect("Missing Dubhe record");
+            let byte_count = ${byteSize(type, 'value')};
+            record.${path.join('.')} = value;
+            // Revalidate textual and vector field bounds after an update.
+            let record = Self::from_value(&record.value());
+            record.write(key, true, byte_count);
+        }`
+    )
+    .join('\n');
 
   return `
 pub mod resource_${schema.name} {
@@ -249,17 +277,37 @@ ${output}
             })
         }
 
-        pub fn insert(&self, key: &Key) { self.write(key, false); }
-        pub fn replace(&self, key: &Key) { self.write(key, true); }
+        pub fn insert(&self, key: &Key) { self.write(key, false${
+          billing ? ', self.billable_bytes()' : ''
+        }); }
+        pub fn replace(&self, key: &Key) { self.write(key, true${
+          billing ? ', self.billable_bytes()' : ''
+        }); }
 
-        fn write(&self, key: &Key, existing: bool) {
+        fn write(&self, key: &Key, existing: bool${billing ? ', byte_count: usize' : ''}) {
             let owner = env::predecessor_account_id();
             let storage = key.storage_key(&owner);
             assert_eq!(env::storage_has_key(&storage), existing, "Unexpected Dubhe record state");
             let value = self.value();
+            ${billing ? 'super::billing::charge(&owner, byte_count);' : ''}
             env::storage_write(&storage, &borsh::to_vec(self).expect("Serialize Dubhe record"));
             super::emit_keyed(RESOURCE, &owner, key.value(), Some(value));
         }
+${
+  billing
+    ? `
+        fn billable_bytes(&self) -> usize { ${leaves
+          .map(({ type, path }) => byteSize(type, ['self', ...path].join('.')))
+          .join(' + ')} }
+${partial}
+
+        pub fn discard(key: &Key) {
+            let owner = env::predecessor_account_id();
+            assert!(env::storage_remove(&key.storage_key(&owner)), "Missing Dubhe record");
+            super::emit_keyed(RESOURCE, &owner, key.value(), None);
+        }`
+    : ''
+}
 ${
   definition.transferable
     ? `
@@ -271,6 +319,7 @@ ${
             assert!(!env::storage_has_key(&target), "Destination record already exists");
             let bytes = env::storage_read(&source).expect("Missing source record");
             let record: Self = borsh::from_slice(&bytes).expect("Invalid Dubhe record");
+            ${billing ? 'super::billing::charge(&owner, record.billable_bytes());' : ''}
             let value = record.value();
             env::storage_remove(&source);
             env::storage_write(&target, &bytes);

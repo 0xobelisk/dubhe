@@ -193,7 +193,9 @@ DUBHE_GUILD_BILLING_E2E=1 pnpm --dir e2e test:integration tests/integration/guil
 The dedicated tests for the other networks use the same node settings as
 Guild inventory. Stellar needs short persistent TTL. NEAR needs a funded
 test signer and a finalized receipt data feed, including the treasury
-transfer and callback receipts.
+transfer and callback receipts. The NEAR billing test reads the full receipt
+data for blocks identified by the finalized fixture transactions. Set
+`DUBHE_NEAR_BILLING_FULL_FEED=1` to scan the entire intervening block range.
 
 | Environment flag | Integration test |
 | --- | --- |

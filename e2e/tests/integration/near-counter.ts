@@ -23,7 +23,7 @@ import {
 } from '@0xobelisk/client/near';
 import { createNearDataReader, createNearSource } from '@0xobelisk/client/indexer';
 import type { NearDeployment } from '@0xobelisk/client/deployment';
-import { codegenNear, type DubheConfig } from '@0xobelisk/sui-common';
+import { billingResource, codegenNear, type DubheConfig } from '@0xobelisk/sui-common';
 import { dubheConfig } from '../../counter.config';
 
 const run = promisify(execFile);
@@ -123,12 +123,15 @@ export async function prepareNear(
   root: string,
   temp: string,
   indexUrl: string,
-  appConfig: DubheConfig = dubheConfig
+  appConfig: DubheConfig = dubheConfig,
+  billingSource?: string
 ) {
   const config = process.env;
   const payerFile = config.DUBHE_NEAR_SIGNER_FILE;
+  const payerJson = config.DUBHE_NEAR_SIGNER_JSON;
   const dataUrl = config.DUBHE_NEAR_DATA;
-  if (!payerFile || !dataUrl) throw new Error('Set DUBHE_NEAR_SIGNER_FILE and DUBHE_NEAR_DATA');
+  if ((!payerFile && !payerJson) || !dataUrl)
+    throw new Error('Set a NEAR fixture signer and DUBHE_NEAR_DATA');
   const allowPublic = config.DUBHE_NEAR_CHAIN_ID === 'testnet';
   const rpc = createNearRpc(
     testEndpoint(config.DUBHE_NEAR_RPC ?? 'http://127.0.0.1:3030', allowPublic),
@@ -175,7 +178,7 @@ export async function prepareNear(
     blocks.set(height, read);
     return read;
   }
-  const payer = JSON.parse(await readFile(payerFile, 'utf8')) as {
+  const payer = JSON.parse(payerJson ?? (await readFile(payerFile!, 'utf8'))) as {
     accountId: string;
     privateKey: string;
   };
@@ -186,7 +189,10 @@ export async function prepareNear(
   const contract = accountSigner(accountId, privateKey);
 
   const project = path.join(temp, 'near', appConfig.name);
-  await cp(path.join(root, 'near', appConfig.name, 'src/lib.rs'), path.join(project, 'src/lib.rs'));
+  await cp(
+    billingSource ?? path.join(root, 'near', appConfig.name, 'src/lib.rs'),
+    path.join(project, 'src/lib.rs')
+  );
   await codegenNear(temp, appConfig);
   const lock = await readFile(path.join(root, 'near/counter/Cargo.lock'), 'utf8');
   await writeFile(
@@ -226,7 +232,10 @@ export async function prepareNear(
     throw new Error(`Failed to create NEAR fixture account in ${created.transaction.hash}`);
   }
 
-  const { resources = {}, structs } = appConfig;
+  const resources = billingSource
+    ? { ...appConfig.resources, dubhe_billing: billingResource }
+    : appConfig.resources ?? {};
+  const { structs } = appConfig;
   const clientFor = (signer: NearSigner) =>
     createClient({ rpc, chainId, resources, structs, signer, indexUrl });
   const client = clientFor(contract.signer);
@@ -240,6 +249,29 @@ export async function prepareNear(
   return {
     owner: accountId,
     payer: payer.accountId,
+    async provisionBillingTreasury(id: string) {
+      if (!id.endsWith('.' + payer.accountId) || id.length > 64)
+        throw new Error('NEAR fixture treasury must be a short child of its test payer');
+      const provision = await creator.signActions(id, rpc, [
+        Buffer.of(0),
+        Buffer.concat([Buffer.of(3), le(10n ** 22n, 16)]),
+        Buffer.concat([Buffer.of(5, 0), creator.raw, le(0n, 8), Buffer.of(1)])
+      ]);
+      const created = await rpc.call<NearTransactionOutcome>('send_tx', {
+        signed_tx_base64: provision.toString('base64'),
+        wait_until: 'FINAL'
+      });
+      if (typeof created.status !== 'object' || !('SuccessValue' in created.status))
+        throw new Error(`Failed to provision test treasury in ${created.transaction.hash}`);
+    },
+    async balance(id: string) {
+      const { amount } = await rpc.call<{ amount: string }>('query', {
+        request_type: 'view_account',
+        account_id: id,
+        finality: 'final'
+      });
+      return BigInt(amount);
+    },
     payerContract: clientFor(creator.signer).contract(accountId),
     deployment: {
       chain: 'near',
