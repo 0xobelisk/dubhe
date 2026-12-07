@@ -5,13 +5,15 @@ import {
   type Structs
 } from '@0xobelisk/schema';
 import type { Component } from './types';
+import { billableLeaves } from './billing';
 
 type Field = [string, string];
 
 export function renderSolanaKeyed(
   schema: StructuredResourceSchema,
   definition: Component,
-  structs: Structs
+  structs: Structs,
+  billing: boolean
 ): string {
   if (
     definition.global ||
@@ -61,6 +63,32 @@ export function renderSolanaKeyed(
   const declaration = (name: string, fields: Field[]) => `pub struct ${name} {
 ${fields.map(([field, type]) => `    pub field_${field}: ${rust(type)},`).join('\n')}
 }`;
+  const byteSize = (type: string, value: string) => {
+    if (type === 'String') return `super::billing::length_size(${value}.len()) + ${value}.len()`;
+    if (type === 'vector<u32>')
+      return `super::billing::length_size(${value}.len()) + 4 * ${value}.len()`;
+    return `core::mem::size_of::<${rust(type)}>()`;
+  };
+  const leaves = billing
+    ? fields.flatMap(([field, type]) => billableLeaves(type, [`field_${field}`], structs))
+    : [];
+  const partialSetters = leaves
+    .map(
+      ({ type, path }) => `
+    pub fn set_${path.join(
+      '_'
+    )}<'a>(program: &Pubkey, payer: &AccountInfo<'a>, account: &AccountInfo<'a>,
+        key: &Key, billing: &super::billing::Billing<'_, 'a>, value: ${rust(
+          type
+        )}) -> ProgramResult {
+        let mut current = Self::load(program, account, payer.key, key)?.ok_or(ProgramError::UninitializedAccount)?;
+        let byte_count = ${byteSize(type, 'value')};
+        current.${path.join('.')} = value;
+        billing.charge(program, payer, byte_count)?;
+        Self::slot(payer.key, &key.encode()).replace(program, payer, account, &current.encode()?)
+    }`
+    )
+    .join('\n');
   function read(type: FieldType, name: string, path: string): string {
     if (typeof type === 'object')
       return `${name} { ${type.fields
@@ -149,18 +177,43 @@ ${codec('Record', schema.fields, 'CAPACITY', 'Result<Vec<u8>, ProgramError>', 'O
     }
 
     pub fn insert<'a>(&self, program: &Pubkey, payer: &AccountInfo<'a>, account: &AccountInfo<'a>,
-        system: &AccountInfo<'a>, key: &Key) -> ProgramResult {
+        system: &AccountInfo<'a>, key: &Key${
+          billing ? ", billing: &super::billing::Billing<'_, 'a>" : ''
+        }) -> ProgramResult {
+        ${billing ? 'billing.charge(program, payer, self.billable_bytes())?;' : ''}
         Self::slot(payer.key, &key.encode()).insert(program, payer, account, system, &self.encode()?)
     }
 
-    pub fn replace(&self, program: &Pubkey, payer: &AccountInfo, account: &AccountInfo, key: &Key) -> ProgramResult {
+    pub fn replace<'a>(&self, program: &Pubkey, payer: &AccountInfo<'a>, account: &AccountInfo<'a>, key: &Key${
+      billing ? ", billing: &super::billing::Billing<'_, 'a>" : ''
+    }) -> ProgramResult {
+        ${billing ? 'billing.charge(program, payer, self.billable_bytes())?;' : ''}
         Self::slot(payer.key, &key.encode()).replace(program, payer, account, &self.encode()?)
     }
+${
+  billing
+    ? `    fn billable_bytes(&self) -> usize { ${leaves
+        .map(({ type, path }) => byteSize(type, ['self', ...path].join('.')))
+        .join(' + ')} }
+
+    pub fn discard(program: &Pubkey, payer: &AccountInfo, account: &AccountInfo, key: &Key) -> ProgramResult {
+        Self::slot(payer.key, &key.encode()).discard(program, payer, account)
+    }${partialSetters}`
+    : ''
+}
 ${
   definition.transferable
     ? `
     pub fn transfer<'a>(program: &Pubkey, payer: &AccountInfo<'a>, source: &AccountInfo<'a>,
-        target: &AccountInfo<'a>, system: &AccountInfo<'a>, key: &Key, recipient: &Pubkey) -> ProgramResult {
+        target: &AccountInfo<'a>, system: &AccountInfo<'a>, key: &Key, recipient: &Pubkey${
+          billing ? ", billing: &super::billing::Billing<'_, 'a>" : ''
+        }) -> ProgramResult {
+        ${
+          billing
+            ? `let record = Self::load(program, source, payer.key, key)?.ok_or(ProgramError::UninitializedAccount)?;
+        billing.charge(program, payer, record.billable_bytes())?;`
+            : ''
+        }
         Self::slot(payer.key, &key.encode()).transfer(program, payer, source, target, system, recipient)
     }`
     : ''

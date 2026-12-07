@@ -1,5 +1,15 @@
 import type { Component, DubheConfig } from './types';
 
+export const fixedBillingBytes = new Map([
+  ['u8', 1],
+  ['bool', 1],
+  ['u32', 4],
+  ['u64', 8],
+  ['u128', 16],
+  ['u256', 32],
+  ['address', 32]
+]);
+
 export function billableLeaves(
   type: string,
   path: string[],

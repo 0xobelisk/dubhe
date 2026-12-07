@@ -160,7 +160,7 @@ expiry, and SQLite restart and rebuild using the chain event stream. The Sui
 test retains pages already read from checkpoints so an epoch change on the
 localnet does not prevent replay.
 
-## Guild protocol billing on EVM
+## Guild protocol billing
 
 Set `billing: { mode: 'developer_pays' }` in a Dubhe config to generate the
 EVM billing methods. Supply the approved treasury address, per-write rate
@@ -172,11 +172,36 @@ fees to the bound treasury, and the sponsor can refund unused credit.
 
 Add the exported `billingResource` as `dubhe_billing` when configuring EVM
 reads and the indexer. The billing record shows the latest movement and
-running balances. Each movement is also present in the indexed event history.
+running balances. The same shape is used on Aptos, Solana, Stellar and NEAR.
+Use `GET /history` with `chain`, `chainId`, the deployment `address` and
+`resource=dubhe_billing` to list the movements in reverse indexed order.
+The movement kinds are 1 for deposit, 2 for charge, 3 for settlement and
+4 for refund. On NEAR, 5 marks a scheduled transfer and 6 a failed transfer
+whose accrued fees remain payable. Use the deployment network to interpret
+amounts in its native asset.
+
+Sui uses native V2 developer subsidies. The treasury receives SUI at recharge
+time and settlement later deducts credit. The Sui event source can expose the
+native balance snapshot with `billing: true`. Recharge and write settlement
+details use `resource=dubhe_billing_activity`. Sui meters the stored named
+field when updating a record. The test updates a standalone four-byte field.
 
 ```sh
 DUBHE_GUILD_BILLING_E2E=1 pnpm --dir e2e test:integration tests/integration/guild-billing.test.ts
 ```
+
+The dedicated tests for the other networks use the same node settings as
+Guild inventory. Stellar needs short persistent TTL. NEAR needs a funded
+test signer and a finalized receipt data feed, including the treasury
+transfer and callback receipts.
+
+| Environment flag | Integration test |
+| --- | --- |
+| `DUBHE_SUI_BILLING_E2E=1` | `sui-billing.test.ts` |
+| `DUBHE_APTOS_BILLING_E2E=1` | `aptos-billing.test.ts` |
+| `DUBHE_SOLANA_BILLING_E2E=1` | `solana-billing.test.ts` |
+| `DUBHE_STELLAR_BILLING_E2E=1` | `stellar-billing.test.ts` |
+| `DUBHE_NEAR_BILLING_E2E=1` | `near-billing.test.ts` |
 
 The public test supports `DUBHE_GUILD_BILLING_E2E=sepolia` or `base-sepolia`.
 Set `DUBHE_BILLING_TESTNET_RPC`, `DUBHE_BILLING_TESTNET_TREASURY` and inject

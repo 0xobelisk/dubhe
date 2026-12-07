@@ -1,11 +1,13 @@
 import type { FieldType, StructuredResourceSchema, Structs } from '@0xobelisk/schema';
 import type { Component } from './types';
 import { stellarCodecs } from './stellarTypes';
+import { billableLeaves, fixedBillingBytes } from './billing';
 
 export function renderStellarKeyed(
   schema: StructuredResourceSchema,
   entry: Component,
-  structs: Structs
+  structs: Structs,
+  billing: boolean
 ) {
   if (schema.global || entry.offchain || entry.reactive || entry.fungible || entry.listable)
     throw new Error('Stellar: unsupported keyed annotations at resources.' + schema.name);
@@ -101,6 +103,30 @@ export function renderStellarKeyed(
       ([field]) => '            assert!(self.field_' + field + ' <= 255, "u8 key out of range");'
     )
     .join('\n');
+  const leaves = billing
+    ? schema.fields.flatMap(([field]) =>
+        billableLeaves(entry.fields[field], [`field_${field}`], structs)
+      )
+    : [];
+  const bytes = (type: string, value: string) => {
+    const size = fixedBillingBytes.get(type);
+    if (size) return String(size);
+    const width = type === 'String' ? 1 : 4;
+    return `super::billing::length_size(${value}.len()) + ${width} * u64::from(${value}.len())`;
+  };
+  const partial = leaves
+    .map(
+      ({ type, path }) => `
+        pub fn set_${path.join(
+          '_'
+        )}(env: &Env, owner: &Address, key: &Key, value: ${stellarCodecs.get(type)}) {
+            let mut record = Self::load(env, owner, key).expect("Missing Dubhe record");
+            let byte_count = ${bytes(type, 'value')};
+            record.${path.join('.')} = value;
+            record.write(env, owner, key, true, byte_count);
+        }`
+    )
+    .join('\n');
   return `
 pub mod resource_${schema.name} {
     #[allow(unused_imports)]
@@ -159,19 +185,22 @@ ${keyChecks}
         }
 
         pub fn insert(&self, env: &Env, owner: &Address, key: &Key) {
-            self.write(env, owner, key, false);
+            self.write(env, owner, key, false${billing ? ', self.billable_bytes()' : ''});
         }
 
         pub fn replace(&self, env: &Env, owner: &Address, key: &Key) {
-            self.write(env, owner, key, true);
+            self.write(env, owner, key, true${billing ? ', self.billable_bytes()' : ''});
         }
 
-        fn write(&self, env: &Env, owner: &Address, key: &Key, existing: bool) {
+        fn write(&self, env: &Env, owner: &Address, key: &Key, existing: bool${
+          billing ? ', byte_count: u64' : ''
+        }) {
             owner.require_auth();
             let storage = env.storage().persistent();
             let storage_key = key.storage_key(env, owner);
             assert_eq!(storage.has(&storage_key), existing, "Unexpected Dubhe record state");
 ${limits.join('\n')}
+            ${billing ? 'super::billing::charge(env, owner, byte_count);' : ''}
             storage.set(&storage_key, self);
             self.emit_set(env, owner, key);
         }
@@ -186,6 +215,30 @@ ${limits.join('\n')}
             );
         }
 ${
+  billing
+    ? `
+        fn billable_bytes(&self) -> u64 { ${leaves
+          .map(({ type, path }) => bytes(type, ['self', ...path].join('.')))
+          .join(' + ')} }
+${partial}
+
+        pub fn discard(env: &Env, owner: &Address, key: &Key) {
+            owner.require_auth();
+            let storage = env.storage().persistent();
+            let source = key.storage_key(env, owner);
+            assert!(storage.has(&source), "Missing source record");
+            storage.remove(&source);
+            #[allow(deprecated)]
+            env.events().publish(
+                (symbol_short!("dubhe2"), Symbol::new(env, "${
+                  schema.name
+                }"), owner.clone(), symbol_short!("delete")),
+                key.values(env),
+            );
+        }`
+    : ''
+}
+${
   entry.transferable
     ? `
         pub fn transfer(env: &Env, owner: &Address, key: &Key, recipient: &Address) {
@@ -196,11 +249,14 @@ ${
             let destination = key.storage_key(env, recipient);
             assert!(!storage.has(&destination), "Destination record already exists");
             let record: Self = storage.get(&source).expect("Missing source record");
+            ${billing ? 'super::billing::charge(env, owner, record.billable_bytes());' : ''}
             storage.remove(&source);
             storage.set(&destination, &record);
             #[allow(deprecated)]
             env.events().publish(
-                (symbol_short!("dubhe2"), Symbol::new(env, "${schema.name}"), owner.clone(), symbol_short!("delete")),
+                (symbol_short!("dubhe2"), Symbol::new(env, "${
+                  schema.name
+                }"), owner.clone(), symbol_short!("delete")),
                 key.values(env),
             );
             record.emit_set(env, recipient, key);

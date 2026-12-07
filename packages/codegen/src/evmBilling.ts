@@ -1,15 +1,5 @@
 import type { DubheConfig } from './types';
-import { billableLeaves } from './billing';
-
-const scalarBytes = new Map([
-  ['u8', '1'],
-  ['bool', '1'],
-  ['u32', '4'],
-  ['u64', '8'],
-  ['u128', '16'],
-  ['u256', '32'],
-  ['address', '32']
-]);
+import { billableLeaves, fixedBillingBytes } from './billing';
 
 type Structs = NonNullable<DubheConfig['structs']>;
 
@@ -19,7 +9,7 @@ export function bytesFor(type: string, value: string, structs: Structs): string 
       const field = [value, ...path].join('.');
       if (type === 'String') return `_dubheLength(bytes(${field}).length) + bytes(${field}).length`;
       if (type === 'vector<u32>') return `_dubheLength(${field}.length) + 4 * ${field}.length`;
-      const size = scalarBytes.get(type);
+      const size = fixedBillingBytes.get(type);
       if (!size) throw new Error(`EVM billing: unsupported field type "${type}"`);
       return size;
     })

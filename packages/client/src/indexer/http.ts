@@ -2,10 +2,13 @@ import { createServer } from 'node:http';
 import { isChain, type RecordQuery } from '../indexed/types';
 import type { MultiChainIndex } from './store';
 
-export function createIndexServer(index: Pick<MultiChainIndex, 'getRecord'>) {
+export function createIndexServer(
+  index: Pick<MultiChainIndex, 'getRecord'> & Partial<Pick<MultiChainIndex, 'getHistory'>>
+) {
   return createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost');
-    if (request.method !== 'GET' || url.pathname !== '/record') {
+    const history = url.pathname === '/history' ? index.getHistory?.bind(index) : undefined;
+    if (request.method !== 'GET' || (url.pathname !== '/record' && !history)) {
       response.writeHead(404).end();
       return;
     }
@@ -22,6 +25,17 @@ export function createIndexServer(index: Pick<MultiChainIndex, 'getRecord'>) {
     }
 
     try {
+      if (history) {
+        const limit = url.searchParams.get('limit');
+        const before = url.searchParams.get('before') ?? undefined;
+        const result = history(
+          { chain, chainId, address, resource },
+          limit === null ? undefined : Number(limit),
+          before
+        );
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
+        return;
+      }
       const query: RecordQuery = {
         chain,
         chainId,

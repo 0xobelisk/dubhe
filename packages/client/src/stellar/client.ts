@@ -1,6 +1,7 @@
 import { Buffer } from 'buffer';
 import {
   Address,
+  Asset,
   BASE_FEE,
   Contract,
   Operation,
@@ -97,14 +98,23 @@ export function createClient(config: {
   }
 
   return {
-    async deploy(wasm: Uint8Array) {
+    async ensureNativeAsset() {
+      const asset = Asset.native();
+      const id = asset.contractId(networkPassphrase);
+      await ensureChain();
+      const { entries } = await server.getLedgerEntries(new Contract(id).getFootprint());
+      if (!entries.length) await submit(Operation.createStellarAssetContract({ asset }));
+      return id;
+    },
+    async deploy(wasm: Uint8Array, constructorArgs?: xdr.ScVal[]) {
       if (!config.signer) throw new Error('An account signer is required for Stellar deployment');
       const upload = await submit(Operation.uploadContractWasm({ wasm: Buffer.from(wasm) }));
       if (upload.returnValue?.type !== 'scvBytes') throw new Error('Missing Stellar WASM hash');
       const publication = await submit(
         Operation.createCustomContract({
           address: Address.fromString(config.signer.publicKey),
-          wasmHash: upload.returnValue.bytes.value
+          wasmHash: upload.returnValue.bytes.value,
+          constructorArgs
         })
       );
       if (publication.returnValue?.type !== 'scvAddress')

@@ -175,7 +175,21 @@ impl Slot<'_> {
         let payload = self.load(program, source)?.ok_or(ProgramError::UninitializedAccount)?;
         let destination = Slot { resource: self.resource, owner: recipient, key: self.key, capacity: self.capacity };
         destination.create(program, payer, target, system, &payload)?;
+        self.close(payer, source)?;
+        destination.emit_set(&payload);
+        Ok(())
+    }
 
+    #[allow(dead_code)]
+    pub(crate) fn discard(&self, program: &Pubkey, payer: &AccountInfo, source: &AccountInfo) -> ProgramResult {
+        if !payer.is_signer || payer.key != self.owner { return Err(ProgramError::MissingRequiredSignature); }
+        if !source.is_writable || payer.key == source.key || self.load(program, source)?.is_none() {
+            return Err(ProgramError::InvalidArgument);
+        }
+        self.close(payer, source)
+    }
+
+    fn close(&self, payer: &AccountInfo, source: &AccountInfo) -> ProgramResult {
         let payout = payer.lamports().checked_add(source.lamports()).ok_or(ProgramError::ArithmeticOverflow)?;
         **source.try_borrow_mut_lamports()? = 0;
         **payer.try_borrow_mut_lamports()? = payout;
@@ -183,7 +197,6 @@ impl Slot<'_> {
         source.assign(&system_program::id());
 
         sol_log_data(&[DOMAIN, self.resource, self.owner.as_ref(), self.key, &[1]]);
-        destination.emit_set(&payload);
         Ok(())
     }
 }

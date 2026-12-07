@@ -6,10 +6,11 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { ContractFactory, JsonRpcProvider, Wallet, type Signer } from 'ethers';
 import { billingResource, codegenEvm } from '@0xobelisk/sui-common';
-import { createClient, createEvmRpc } from '@0xobelisk/client/evm';
+import { createClient, createEvmRpc, createIndexClient } from '@0xobelisk/client/evm';
 import { createDeploymentManifest } from '@0xobelisk/client/deployment';
 import {
   createEvmSource,
+  createIndexServer,
   MultiChainIndex,
   readDeploymentManifest,
   writeDeploymentManifest
@@ -271,6 +272,32 @@ it.runIf(!!enabled)(
       await sync(publicRun ? 10 : 19);
       expect(indexedBilling()).toEqual(await billing());
       expect(queryWeapon(recipient)).toEqual(publicRun ? repairedWeapon : null);
+      const query = { ...source.deployment, resource: 'dubhe_billing' };
+      const first = index.getHistory(query, 1);
+      expect(first[0].change).toMatchObject({ kind: 'set', value: { kind: '3' } });
+      const rest = index.getHistory(query, 50, first[0].cursor);
+      expect(rest).toHaveLength(publicRun ? 4 : 9);
+      expect(rest.at(-1)?.change).toMatchObject({
+        kind: 'set',
+        value: { kind: '1', amount: '190' }
+      });
+      if (!publicRun) {
+        const http = createIndexServer(index);
+        try {
+          await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
+          const listener = http.address();
+          if (!listener || typeof listener === 'string')
+            throw new Error('Index HTTP server failed');
+          const history = createIndexClient(`http://127.0.0.1:${listener.port}/record`);
+          expect(await history.getHistory(query, { limit: 1 })).toEqual(first);
+          expect(await history.getHistory(query, { before: first[0].cursor })).toEqual(rest);
+          expect(await history.getHistory({ ...query, chainId: '9999' })).toEqual([]);
+        } finally {
+          await new Promise<void>((resolve, reject) =>
+            http.close((error) => (error ? reject(error) : resolve()))
+          );
+        }
+      }
       if (publicRun) {
         console.log({
           address,

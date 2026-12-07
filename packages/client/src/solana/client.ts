@@ -38,6 +38,7 @@ export function createClient(config: {
   signer?: SolanaSigner;
   indexUrl?: string;
   commitment?: Commitment;
+  billing?: true;
 }) {
   const { connection } = config;
   const commitment = config.commitment ?? 'confirmed';
@@ -64,6 +65,22 @@ export function createClient(config: {
         address
       });
       const program = new PublicKey(deployment.address);
+      const pda = (resource: string) =>
+        PublicKey.findProgramAddressSync(
+          [Buffer.from('dubhe'), Buffer.from(resource), Buffer.alloc(0)],
+          program
+        )[0];
+      const billingAccounts = [
+        { pubkey: pda('dubhe_billing_config'), isSigner: false, isWritable: false },
+        { pubkey: pda('dubhe_billing'), isSigner: false, isWritable: true }
+      ];
+      const systemAccount = { pubkey: SystemProgram.programId, isSigner: false, isWritable: false };
+      const extraAccounts = config.billing ? billingAccounts : [];
+      const u64 = (value: bigint) => {
+        const bytes = Buffer.alloc(8);
+        bytes.writeBigUInt64LE(value);
+        return bytes;
+      };
       function accountFor(resource: string, owner?: PublicKey, input?: SolanaKey) {
         const schema = getSchema(resource);
         if (schema.keys) {
@@ -120,14 +137,63 @@ export function createClient(config: {
               isSigner: false,
               isWritable: true
             },
-            { pubkey: SystemProgram.programId, isSigner: false, isWritable: false }
+            systemAccount,
+            ...extraAccounts
           ],
           data: Buffer.concat([Buffer.from([opcode]), key, destination.toBuffer()])
         });
       }
 
+      function billingInstruction(
+        opcode: number,
+        args: Buffer[],
+        accounts: typeof billingAccounts = []
+      ) {
+        const signer = config.signer;
+        if (!config.billing || !signer)
+          throw new Error('Solana billing requires a signer and billing configuration');
+        const billing = billingAccounts.map((account, i) => ({
+          ...account,
+          isWritable: i === 1 || opcode === 240
+        }));
+        return send(
+          new TransactionInstruction({
+            programId: program,
+            keys: [
+              { pubkey: signer.publicKey, isSigner: true, isWritable: true },
+              ...billing,
+              ...accounts
+            ],
+            data: Buffer.concat([Buffer.from([opcode]), ...args])
+          }),
+          signer
+        );
+      }
+
       return {
         deployment,
+        configureBilling(treasury: string, base: bigint, byte: bigint) {
+          const loader = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
+          const authority = PublicKey.findProgramAddressSync([program.toBuffer()], loader)[0];
+          return billingInstruction(
+            240,
+            [new PublicKey(treasury).toBuffer(), u64(base), u64(byte)],
+            [{ pubkey: authority, isSigner: false, isWritable: false }, systemAccount]
+          );
+        },
+        rechargeBilling(amount: bigint) {
+          return billingInstruction(241, [u64(amount)], [systemAccount]);
+        },
+        settleBilling(treasury: string) {
+          return billingInstruction(
+            242,
+            [],
+            [{ pubkey: new PublicKey(treasury), isSigner: false, isWritable: true }]
+          );
+        },
+        refundBilling(amount: bigint) {
+          return billingInstruction(243, [u64(amount)]);
+        },
         recordPda(resource: string, owner?: string, key?: SolanaKey) {
           return accountFor(resource, owner === undefined ? undefined : new PublicKey(owner), key);
         },
@@ -153,7 +219,8 @@ export function createClient(config: {
               keys: [
                 { pubkey: signer.publicKey, isSigner: true, isWritable: true },
                 { pubkey: account, isSigner: false, isWritable: true },
-                { pubkey: SystemProgram.programId, isSigner: false, isWritable: false }
+                systemAccount,
+                ...(schema.global ? [] : extraAccounts)
               ],
               data: Buffer.from(instructionData)
             }),

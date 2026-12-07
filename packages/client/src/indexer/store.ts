@@ -102,6 +102,9 @@ function upgradeSchema(db: SQLite.DatabaseSync) {
         DROP TABLE legacy_records;
       `);
     }
+    db.exec(
+      'CREATE INDEX IF NOT EXISTS events_resource ON events (chain, chain_id, deployment, resource)'
+    );
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
@@ -154,6 +157,49 @@ export class MultiChainIndex {
           ...(row.receipt_id && { receipt: row.receipt_id })
         }
       : null;
+  }
+
+  /** Return newest indexed changes for one deployed resource. Before is a strict pagination cursor. */
+  getHistory(query: Pick<RecordQuery, keyof Deployment | 'resource'>, limit = 50, before?: string) {
+    if (!/^[A-Za-z_][A-Za-z_0-9]*$/.test(query.resource)) throw new Error('Invalid resource name');
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500)
+      throw new Error('Invalid index history page size');
+    if (
+      before !== undefined &&
+      (!/^[1-9][0-9]{0,18}$/.test(before) || BigInt(before) > (1n << 63n) - 1n)
+    )
+      throw new Error('Invalid index history cursor');
+    const rows = this.db
+      .prepare(
+        `
+      SELECT CAST(rowid AS TEXT) AS cursor, event_id, event_index, transaction_id, height,
+        owner, record_key, change_json
+      FROM events
+      WHERE chain = ? AND chain_id = ? AND deployment = ? AND resource = ?
+        AND (? IS NULL OR rowid < CAST(? AS INTEGER))
+      ORDER BY rowid DESC LIMIT ?
+    `
+      )
+      .all(...deploymentKey(query), query.resource, before ?? null, before ?? null, limit) as {
+      cursor: string;
+      event_id: string;
+      event_index: number;
+      transaction_id: string;
+      height: string;
+      owner: string;
+      record_key: string;
+      change_json: string;
+    }[];
+    return rows.map((row) => ({
+      cursor: row.cursor,
+      eventId: row.event_id,
+      index: row.event_index,
+      transaction: row.transaction_id,
+      height: row.height,
+      ...(row.owner && { owner: row.owner }),
+      ...(row.record_key && { key: JSON.parse(row.record_key) as RecordQuery['key'] }),
+      change: JSON.parse(row.change_json) as IndexedEvent['change']
+    }));
   }
 
   private cursor(source: EventSource): bigint {

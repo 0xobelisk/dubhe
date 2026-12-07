@@ -27,6 +27,8 @@ export async function codegen(
 ) {
   if (config.billing) {
     if (config.billing.mode !== 'developer_pays') throw new Error('Sui: unsupported billing mode');
+    if (Object.hasOwn(config.resources ?? {}, 'dubhe_billing'))
+      throw new Error('Sui: dubhe_billing is reserved for protocol billing');
     initialMode = 0;
   }
   console.log('\n🚀 Starting Code Generation Process...');

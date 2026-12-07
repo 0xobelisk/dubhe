@@ -13,6 +13,28 @@ import {
 import type { EventSource, IndexedEvent } from './store';
 
 const bytes = bcs.vector(bcs.u8());
+const feeState = bcs.struct('DappFeeStateUpdated', {
+  app: bcs.string(),
+  base_fee: bcs.u256(),
+  byte_fee: bcs.u256(),
+  free_credit: bcs.u256(),
+  credit: bcs.u256(),
+  settled: bcs.u256()
+});
+const recharge = bcs.struct('CreditRecharged', {
+  app: bcs.string(),
+  actor: bcs.Address,
+  coin_type: bcs.string(),
+  amount: bcs.u256()
+});
+const settled = bcs.struct('WritesSettled', {
+  app: bcs.string(),
+  actor: bcs.Address,
+  writes: bcs.u64(),
+  bytes: bcs.u256(),
+  free_cost: bcs.u256(),
+  amount: bcs.u256()
+});
 const header = { app: bcs.string(), owner: bcs.string(), key: bcs.vector(bytes) };
 type Header = { app: string; owner: string; key: number[][] };
 type EventParser<T extends Header> = { parse(bytes: Uint8Array): T };
@@ -105,6 +127,7 @@ export function createSuiSource(config: {
   resources: Resources;
   structs?: Structs;
   checkpointsPerPoll?: number;
+  billing?: true;
 }): EventSource {
   const deployment = normalizeDeployment({
     chain: 'sui',
@@ -156,13 +179,43 @@ export function createSuiSource(config: {
         for (const transaction of checkpoint.transactions) {
           for (const [index, event] of (transaction.events?.events ?? []).entries()) {
             const [pkg, module, name] = event.eventType?.split('::') ?? [];
-            if (
-              !pkg ||
-              module !== 'dubhe_events' ||
-              !Object.prototype.hasOwnProperty.call(payloads, name) ||
-              !frameworks.has(normalizeAddress('sui', pkg))
-            )
+            if (!pkg || module !== 'dubhe_events' || !frameworks.has(normalizeAddress('sui', pkg)))
               continue;
+            if (name === 'DappFeeStateUpdated' && config.billing) {
+              if (!event.contents?.value || !transaction.digest)
+                throw new Error('Incomplete Sui billing event');
+              const { app: dapp, ...value } = feeState.parse(event.contents.value);
+              if (dapp === app || dapp === '0x' + app) {
+                events.push({
+                  transaction: transaction.digest,
+                  index,
+                  height: sequenceNumber,
+                  resource: 'dubhe_billing',
+                  change: { kind: 'set', value }
+                });
+              }
+              continue;
+            }
+            if (config.billing && (name === 'CreditRecharged' || name === 'WritesSettled')) {
+              if (!event.contents?.value || !transaction.digest)
+                throw new Error('Incomplete Sui billing movement');
+              const parser = name === 'CreditRecharged' ? recharge : settled;
+              const { app: dapp, ...value } = parser.parse(event.contents.value);
+              if (dapp === app || dapp === '0x' + app) {
+                events.push({
+                  transaction: transaction.digest,
+                  index,
+                  height: sequenceNumber,
+                  resource: 'dubhe_billing_activity',
+                  change: {
+                    kind: 'set',
+                    value: { ...value, kind: name === 'CreditRecharged' ? '1' : '2' }
+                  }
+                });
+              }
+              continue;
+            }
+            if (!Object.prototype.hasOwnProperty.call(payloads, name)) continue;
             const kind = name as Kind;
             if (!event.contents?.value || !transaction.digest)
               throw new Error('Incomplete Sui resource event');

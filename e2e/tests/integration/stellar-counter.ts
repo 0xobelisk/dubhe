@@ -6,7 +6,7 @@ import { Address, Keypair, Networks, rpc, xdr } from '@stellar/stellar-sdk';
 import { createClient, stellarChainId, type RecordValue } from '@0xobelisk/client/stellar';
 import type { StellarDeployment } from '@0xobelisk/client/deployment';
 import { createStellarSource, type MultiChainIndex } from '@0xobelisk/client/indexer';
-import { codegenStellar, type DubheConfig } from '@0xobelisk/sui-common';
+import { billingResource, codegenStellar, type DubheConfig } from '@0xobelisk/sui-common';
 import { expect } from 'vitest';
 import { dubheConfig } from '../../counter.config';
 import { sleep } from './setup';
@@ -33,7 +33,8 @@ export async function prepareStellar(
   root: string,
   temp: string,
   indexUrl?: string,
-  appConfig: DubheConfig = dubheConfig
+  appConfig: DubheConfig = dubheConfig,
+  billing?: { source: string; treasury: string }
 ) {
   const config = process.env;
   const endpoint = new URL(config.DUBHE_STELLAR_RPC ?? 'http://127.0.0.1:8000/rpc');
@@ -60,7 +61,7 @@ export async function prepareStellar(
 
   const project = path.join(temp, 'stellar', appConfig.name);
   await cp(
-    path.join(root, 'stellar', appConfig.name, 'src/lib.rs'),
+    billing?.source ?? path.join(root, 'stellar', appConfig.name, 'src/lib.rs'),
     path.join(project, 'src/lib.rs')
   );
   await codegenStellar(temp, appConfig);
@@ -78,7 +79,10 @@ export async function prepareStellar(
   const wasm = await readFile(
     path.join(target, 'wasm32v1-none', 'release', appConfig.name + '.wasm')
   );
-  const { resources = {}, structs } = appConfig;
+  const resources = billing
+    ? { ...appConfig.resources, dubhe_billing: billingResource }
+    : appConfig.resources ?? {};
+  const { structs } = appConfig;
   const clientFor = (payer: Keypair) =>
     createClient({
       server,
@@ -95,7 +99,20 @@ export async function prepareStellar(
       }
     });
   const client = clientFor(payer);
-  const publication = await client.deploy(wasm);
+  const nativeAsset = billing ? await client.ensureNativeAsset() : undefined;
+  if (billing) await server.requestAirdrop(billing.treasury, config.DUBHE_STELLAR_FRIENDBOT);
+  const publication = await client.deploy(
+    wasm,
+    billing
+      ? [
+          Address.fromString(owner).toScVal(),
+          Address.fromString(billing.treasury).toScVal(),
+          Address.fromString(nativeAsset!).toScVal(),
+          xdr.ScVal.scvU64(xdr.Uint64.fromString('10')),
+          xdr.ScVal.scvU64(xdr.Uint64.fromString('2'))
+        ]
+      : undefined
+  );
   return {
     server,
     owner,
@@ -134,10 +151,12 @@ export async function verifyStellarArchive(
   {
     resource,
     key,
-    value
-  }: { resource: string; key?: readonly (string | boolean)[]; value: RecordValue }
+    value,
+    global = false
+  }: { resource: string; key?: readonly (string | boolean)[]; value: RecordValue; global?: boolean }
 ) {
-  const { owner, server, deployment } = fixture;
+  const { server, deployment } = fixture;
+  const owner = global ? undefined : fixture.owner;
   const contract = fixture.contract(deployment);
   const source = fixture.source(deployment);
   const query = { ...deployment, resource, owner, key };

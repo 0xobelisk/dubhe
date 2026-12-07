@@ -64,6 +64,7 @@ it.runIf(process.env.DUBHE_APTOS_BILLING_E2E === '1')(
         fromVersion: publication.version
       });
       const key = [7, '9007199254740993'] as const;
+      const lookupKey = ['7', key[1]] as const;
       const mint = { module: 'inventory', method: 'mint', args: [...key, [68, 97, 119, 110]] };
       const billing = () => contract.readResource('dubhe_billing');
       const indexed = () =>
@@ -114,9 +115,9 @@ it.runIf(process.env.DUBHE_APTOS_BILLING_E2E === '1')(
         credit: '92',
         pending: '98'
       });
-      await guild.transferResource('weapon', recipient, key);
-      expect(await guild.readResource('weapon', owner, key)).toBeNull();
-      const record = await guild.readResource('weapon', recipient, key);
+      await guild.transferResource('weapon', recipient, lookupKey);
+      expect(await guild.readResource('weapon', owner, lookupKey)).toBeNull();
+      const record = await guild.readResource('weapon', recipient, lookupKey);
       expect(record).toMatchObject({ stats: { physical: { armor: '42', pierce: '15' } } });
       const before = await billing();
       await expect(guild.write(mint)).rejects.toThrow(/abort|simulate/i);
