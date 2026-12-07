@@ -10,6 +10,7 @@ import { generateInitTest } from './generateInitTest';
 import { generateGenesis } from './generateGenesis';
 import { generateEnums } from './generateEnums';
 import { generateResources } from './generateResources';
+import { generateStructs } from './generateStructs';
 import { generateObjects } from './generateObjects';
 import { generatePermits } from './generatePermits';
 import { generateScenes } from './generateScenes';
@@ -24,6 +25,12 @@ export async function codegen(
   network?: 'mainnet' | 'testnet' | 'devnet' | 'localnet',
   initialMode: 0 | 1 = 1
 ) {
+  if (config.billing) {
+    if (config.billing.mode !== 'developer_pays') throw new Error('Sui: unsupported billing mode');
+    if (Object.hasOwn(config.resources ?? {}, 'dubhe_billing'))
+      throw new Error('Sui: dubhe_billing is reserved for protocol billing');
+    initialMode = 0;
+  }
   console.log('\n🚀 Starting Code Generation Process...');
   console.log('📋 Project Configuration:');
   console.log(`     └─ Name: ${config.name}`);
@@ -72,6 +79,7 @@ export async function codegen(
 
   const resourcesPath = path.join(projectDir, 'sources', 'codegen', 'resources');
   await generateResources(config, resourcesPath);
+  await generateStructs(config, path.join(projectDir, 'sources', 'codegen', 'structs'));
 
   const objectsPath = path.join(projectDir, 'sources', 'codegen', 'objects');
   await generateObjects(config, objectsPath);

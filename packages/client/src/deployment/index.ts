@@ -4,7 +4,8 @@ import {
   isChain,
   normalizeAddress,
   normalizeDeployment,
-  resourceSchemas,
+  structuredResourceSchemas,
+  type Structs,
   type Chain,
   type Deployment,
   type Resources
@@ -25,6 +26,13 @@ export interface SuiDeployment extends DeploymentPointer {
 
 export interface EvmDeployment extends DeploymentPointer {
   chain: 'evm';
+  billing?: {
+    mode: 'developer_pays';
+    asset: 'native';
+    treasury: string;
+    baseFee: string;
+    byteFee: string;
+  };
 }
 
 export interface SolanaDeployment extends DeploymentPointer {
@@ -43,13 +51,28 @@ export interface StellarDeployment extends DeploymentPointer {
   chain: 'stellar';
 }
 
+export interface CosmWasmDeployment extends DeploymentPointer {
+  chain: 'cosmwasm';
+}
+
+export interface StarknetDeployment extends DeploymentPointer {
+  chain: 'starknet';
+}
+
+export interface TonDeployment extends DeploymentPointer {
+  chain: 'ton';
+}
+
 export type DeploymentEntry =
   | SuiDeployment
   | EvmDeployment
   | SolanaDeployment
   | NearDeployment
   | AptosDeployment
-  | StellarDeployment;
+  | StellarDeployment
+  | CosmWasmDeployment
+  | StarknetDeployment
+  | TonDeployment;
 
 export interface DeploymentManifest {
   version: 1;
@@ -58,8 +81,8 @@ export interface DeploymentManifest {
   deployments: DeploymentEntry[];
 }
 
-export function schemaFingerprint(resources: Resources): string {
-  const schemas = resourceSchemas(resources).sort((a, b) =>
+export function schemaFingerprint(resources: Resources, structs?: Structs): string {
+  const schemas = structuredResourceSchemas(resources, structs).sort((a, b) =>
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0
   );
   // Field order is part of the event wire format.
@@ -69,12 +92,13 @@ export function schemaFingerprint(resources: Resources): string {
 export function createDeploymentManifest(
   project: string,
   resources: Resources,
-  deployments: readonly DeploymentEntry[] = []
+  deployments: readonly DeploymentEntry[] = [],
+  structs?: Structs
 ): DeploymentManifest {
   return parseDeploymentManifest({
     version: 1,
     project,
-    schemaHash: schemaFingerprint(resources),
+    schemaHash: schemaFingerprint(resources, structs),
     deployments
   });
 }
@@ -124,6 +148,26 @@ function parseEntry(value: unknown): DeploymentEntry {
       dappStorageId: normalizeAddress('sui', string(entry.dappStorageId, 'dappStorageId'))
     };
   }
+  if (chain === 'evm' && entry.billing !== undefined) {
+    const billing = object(entry.billing);
+    if (billing.mode !== 'developer_pays' || billing.asset !== 'native')
+      throw new Error('Unsupported EVM deployment billing');
+    const treasury = normalizeAddress('evm', string(billing.treasury, 'billing treasury'));
+    const baseFee = string(billing.baseFee, 'billing base fee');
+    const byteFee = string(billing.byteFee, 'billing byte fee');
+    if (
+      /^0x0{40}$/.test(treasury) ||
+      ![baseFee, byteFee].every((fee) => /^(0|[1-9][0-9]{0,77})$/.test(fee)) ||
+      BigInt(baseFee) + BigInt(byteFee) >= 1n << 256n ||
+      (baseFee === '0' && byteFee === '0')
+    )
+      throw new Error('Invalid EVM deployment billing');
+    return {
+      ...pointer,
+      chain,
+      billing: { mode: 'developer_pays', asset: 'native', treasury, baseFee, byteFee }
+    };
+  }
   return { ...pointer, chain };
 }
 
@@ -145,9 +189,13 @@ export function parseDeploymentManifest(input: unknown): DeploymentManifest {
 export function assertDeploymentSchema(
   manifest: DeploymentManifest,
   project: string,
-  resources: Resources
+  resources: Resources,
+  structs?: Structs
 ) {
-  if (manifest.project !== project || manifest.schemaHash !== schemaFingerprint(resources)) {
+  if (
+    manifest.project !== project ||
+    manifest.schemaHash !== schemaFingerprint(resources, structs)
+  ) {
     throw new Error('Deployment manifest does not match the Dubhe project schema');
   }
 }

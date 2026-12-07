@@ -1,7 +1,12 @@
+import { structuredResourceSchemas } from '@0xobelisk/schema';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { checkAndUpdateLock } from './generateLock';
 import type { Component, DubheConfig } from './types';
+import { nearKeyedHelpers, renderNearKeyed } from './nearKeyed';
+import { validateStructs } from './structs';
+import { billingResource, fixedBillingBytes } from './billing';
+import { nearBilling } from './nearBilling';
 
 const codecs = new Map([
   ['u8', 'u8'],
@@ -13,7 +18,7 @@ const codecs = new Map([
   ['address', 'AccountId']
 ]);
 
-function renderResource(name: string, entry: string | Component): string {
+function renderResource(name: string, entry: string | Component, bill = false): string {
   const resource: Component = typeof entry === 'string' ? { fields: { value: entry } } : entry;
   if (
     !/^[a-z][a-z0-9_]*$/.test(name) ||
@@ -37,10 +42,22 @@ function renderResource(name: string, entry: string | Component): string {
         : type === 'bool' || type === 'address'
         ? value
         : `${value}.to_string()`;
-    return { field, rust: codecs.get(type), json };
+    return { field, rust: codecs.get(type), json, type };
   });
   if (!fields.length) throw new Error(`NEAR: resources.${name} has no fields`);
   const owner = resource.global ? 'None' : 'Some(owner)';
+  const charge =
+    bill && !resource.global
+      ? `
+            assert_eq!(&env::predecessor_account_id(), owner, "Wrong Dubhe record owner");
+            super::billing::charge(owner, ${fields
+              .map(({ field, type }) =>
+                type === 'address'
+                  ? `self.field_${field}.as_str().len() + super::billing::length_size(self.field_${field}.as_str().len())`
+                  : fixedBillingBytes.get(type)
+              )
+              .join(' + ')});`
+      : '';
   return `
 pub mod resource_${name} {
     use near_sdk::{borsh::{self, BorshDeserialize, BorshSerialize}, env, AccountId};
@@ -60,6 +77,7 @@ ${fields.map(({ field, rust }) => `        pub field_${field}: ${rust},`).join('
         }
 
         pub fn save(&self${resource.global ? '' : ', owner: &AccountId'}) {
+            ${charge}
             let key = super::key("${name}", ${owner});
             env::storage_write(&key, &borsh::to_vec(self).expect("Serialize Dubhe record"));
             super::emit("${name}", ${owner}, self.value());
@@ -132,22 +150,134 @@ impl Contract {
 `;
 
 export async function codegenNear(rootDir: string, config: DubheConfig): Promise<void> {
+  const billing = config.billing?.mode === 'developer_pays';
+  if (config.billing && !billing) throw new Error('NEAR: unsupported billing mode');
   if (!/^[a-z][a-z0-9_]{0,30}$/.test(config.name)) throw new Error('Invalid NEAR project name');
   for (const section of ['enums', 'objects', 'permits', 'scenes', 'errors'] as const) {
     if (Object.keys(config[section] ?? {}).length) {
       throw new Error(`NEAR: config section "${section}" is not supported yet`);
     }
   }
-  const resources = Object.entries(config.resources ?? {});
-  const generated = resources.map(([name, entry]) => renderResource(name, entry));
-  const readers = resources.map(([name, entry]) => {
-    const global = typeof entry !== 'string' && entry.global;
-    const load = global ? '' : 'owner.expect("Dubhe resource requires an owner")';
-    return `        "${name}" => resource_${name}::Record::load(${load}).map(|record| record.value()),`;
+  validateStructs(config);
+  const resources = config.resources ?? {};
+  if (billing && Object.hasOwn(resources, 'dubhe_billing'))
+    throw new Error('NEAR: dubhe_billing is reserved for protocol billing');
+  const structs = config.structs ?? {};
+  const schemas = structuredResourceSchemas(resources, structs);
+  const generated = schemas.map((schema) => {
+    const entry = resources[schema.name];
+    if (!/^[a-z][a-z0-9_]*$/.test(schema.name)) throw new Error('Invalid NEAR resource name');
+    return schema.keys && typeof entry !== 'string'
+      ? renderNearKeyed(schema, entry, structs, billing)
+      : renderResource(schema.name, entry, billing);
   });
-  const hasU256 = resources.some(([, entry]) =>
-    typeof entry === 'string' ? entry === 'u256' : Object.values(entry.fields).includes('u256')
+  const keyed = schemas.filter((schema) => schema.keys);
+  const transfers = keyed.filter(({ name }) => {
+    const entry = resources[name];
+    return typeof entry !== 'string' && entry.transferable;
+  });
+  const readers = schemas
+    .filter((schema) => !schema.keys)
+    .map(({ global, name }) => {
+      const load = global ? '' : 'owner.expect("Dubhe resource requires an owner")';
+      return (
+        '        "' +
+        name +
+        '" => resource_' +
+        name +
+        '::Record::load(' +
+        load +
+        ').map(|record| record.value()),'
+      );
+    });
+  if (billing)
+    readers.push(
+      '        "dubhe_billing" => resource_dubhe_billing::Record::load().map(|record| record.value()),'
+    );
+  const keyedReaders = keyed.map(
+    ({ name }) =>
+      '        "' +
+      name +
+      '" => resource_' +
+      name +
+      '::Record::load(owner, &resource_' +
+      name +
+      '::Key::from_values(key)).map(|record| record.value()),'
   );
+  const transferCalls = transfers.map(
+    ({ name }) =>
+      '        "' +
+      name +
+      '" => resource_' +
+      name +
+      '::Record::transfer(&resource_' +
+      name +
+      '::Key::from_values(key), recipient),'
+  );
+  const keyedExports = !keyed.length
+    ? ''
+    : `
+pub fn read_keyed(resource: &str, owner: &AccountId, key: &[Value]) -> Option<Value> {
+    match resource {
+${keyedReaders.join('\n')}
+        _ => env::panic_str("Unknown keyed Dubhe resource"),
+    }
+}
+`;
+  const transferExports = !transfers.length
+    ? ''
+    : `
+pub fn transfer(resource: &str, key: &[Value], recipient: &AccountId) {
+    match resource {
+${transferCalls.join('\n')}
+        _ => env::panic_str("Dubhe resource is not transferable"),
+    }
+}
+`;
+  let starterSource = !keyed.length
+    ? starter
+    : starter
+        .replace('owner: Option<AccountId>)', 'owner: Option<AccountId>, key: Option<Vec<Value>>)')
+        .replace(
+          'codegen::read(&resource, owner.as_ref())',
+          `match key {
+            Some(key) => codegen::read_keyed(&resource, owner.as_ref().expect("Missing Dubhe owner"), &key),
+            None => codegen::read(&resource, owner.as_ref()),
+        }`
+        )
+        .replace(
+          '\n}\n',
+          transfers.length
+            ? `
+
+    pub fn dubhe_transfer(&mut self, resource: String, key: Vec<Value>, recipient: AccountId) {
+        codegen::transfer(&resource, &key, &recipient);
+    }
+}
+`
+            : '\n}\n'
+        );
+  if (billing) {
+    starterSource =
+      starterSource.trimEnd().slice(0, -1) +
+      `
+    #[private]
+    pub fn configure_billing(&mut self, sponsor: AccountId, treasury: AccountId,
+        base: near_sdk::json_types::U128, byte: near_sdk::json_types::U128) {
+        codegen::billing::configure(sponsor, treasury, base.0, byte.0);
+    }
+
+    #[payable]
+    pub fn recharge(&mut self) { codegen::billing::recharge(); }
+
+    pub fn settle(&mut self) -> near_sdk::Promise { codegen::billing::settle() }
+
+    #[private]
+    pub fn dubhe_settle_callback(&mut self, id: u64) -> bool { codegen::billing::on_settlement(id) }
+}
+`;
+  }
+
   checkAndUpdateLock(rootDir, config);
   const project = path.join(rootDir, 'near', config.name);
   const src = path.join(project, 'src');
@@ -155,11 +285,19 @@ export async function codegenNear(rootDir: string, config: DubheConfig): Promise
   await writeFile(
     path.join(src, 'codegen.rs'),
     helpers.replace('__READERS__', readers.join('\n')) +
-      (hasU256 ? decimal : '') +
-      generated.join('')
+      (billing ||
+      keyed.length ||
+      schemas.some((schema) => schema.fields.some(([, type]) => type === 'u256'))
+        ? decimal
+        : '') +
+      (keyed.length ? nearKeyedHelpers : '') +
+      keyedExports +
+      transferExports +
+      generated.join('') +
+      (billing ? renderResource('dubhe_billing', billingResource) + nearBilling : '')
   );
   const scaffolds = [
-    [path.join(src, 'lib.rs'), starter],
+    [path.join(src, 'lib.rs'), starterSource],
     [
       path.join(project, 'Cargo.toml'),
       `[package]

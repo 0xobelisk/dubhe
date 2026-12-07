@@ -7,4 +7,5 @@ export {
   type NearTransactionOutcome
 } from './rpc';
 export { createIndexClient } from '../indexed/client';
-export type { Deployment, IndexedRecord, Resources } from '../indexed/types';
+export type { Deployment, IndexedRecord, RecordValue, Resources, Structs } from '../indexed/types';
+export type { NearKey } from './records';

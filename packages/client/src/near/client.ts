@@ -3,10 +3,12 @@ import { createIndexClient } from '../indexed/client';
 import {
   normalizeAddress,
   normalizeDeployment,
-  resourceSchemas,
+  structuredResourceSchemas,
+  type Structs,
+  type RecordValue,
   type Resources
 } from '../indexed/types';
-import { decodeNearRecord } from './records';
+import { decodeNearRecord, nearKey, type NearKey } from './records';
 import { outcomeSucceeded, type NearRpc, type NearTransactionOutcome } from './rpc';
 
 export type NearAction =
@@ -32,12 +34,24 @@ export function createClient(config: {
   rpc: NearRpc;
   chainId: string;
   resources: Resources;
+  structs?: Structs;
   signer?: NearSigner;
   indexUrl?: string;
 }) {
   const { rpc } = config;
-  const schemas = new Map(resourceSchemas(config.resources).map((schema) => [schema.name, schema]));
+  const schemas = new Map(
+    structuredResourceSchemas(config.resources, config.structs).map((schema) => [
+      schema.name,
+      schema
+    ])
+  );
   const index = config.indexUrl ? createIndexClient(config.indexUrl) : undefined;
+
+  function getSchema(resource: string) {
+    const schema = schemas.get(resource);
+    if (!schema) throw new Error('Unknown NEAR resource: ' + resource);
+    return schema;
+  }
 
   async function ensureChain() {
     const status = await rpc.call<{ chain_id: string }>('status', []);
@@ -85,14 +99,20 @@ export function createClient(config: {
             }
           ]);
         },
-        async readResource(resource: string, owner?: string) {
-          const schema = schemas.get(resource);
-          if (!schema) throw new Error(`Unknown NEAR resource: ${resource}`);
+        encodeKey(resource: string, key: NearKey) {
+          return nearKey(getSchema(resource), key);
+        },
+        encodeRecord(resource: string, value: RecordValue) {
+          return decodeNearRecord(getSchema(resource), value);
+        },
+        async readResource(resource: string, owner?: string, key?: NearKey) {
+          const schema = getSchema(resource);
           if (schema.global === (owner !== undefined))
             throw new Error('Invalid owner for NEAR resource');
           const args = {
             resource,
-            owner: owner === undefined ? null : normalizeAddress('near', owner)
+            owner: owner === undefined ? null : normalizeAddress('near', owner),
+            key: nearKey(schema, key)
           };
           await ensureChain();
           const response = await rpc.call<{ result: number[] }>('query', {
@@ -105,9 +125,41 @@ export function createClient(config: {
           const value: unknown = JSON.parse(Buffer.from(response.result).toString('utf8'));
           return value === null ? null : decodeNearRecord(schema, value);
         },
-        query(resource: string, owner?: string) {
+        async transferResource(resource: string, recipient: string, key: NearKey) {
+          const schema = schemas.get(resource);
+          const definition = Object.prototype.hasOwnProperty.call(config.resources, resource)
+            ? config.resources[resource]
+            : undefined;
+          if (
+            !schema?.keys ||
+            !definition ||
+            typeof definition === 'string' ||
+            !definition.transferable
+          )
+            throw new Error('NEAR resource cannot be transferred: ' + resource);
+          return submit(deployment.address, [
+            {
+              type: 'functionCall',
+              method: 'dubhe_transfer',
+              args: {
+                resource,
+                key: nearKey(schema, key),
+                recipient: normalizeAddress('near', recipient)
+              },
+              gas: 50_000_000_000_000n,
+              deposit: 0n
+            }
+          ]);
+        },
+        query(resource: string, owner?: string, key?: NearKey) {
           if (!index) throw new Error('An index URL is required to query indexed records');
-          return index.getRecord({ ...deployment, resource, owner });
+          const schema = schemas.get(resource);
+          return index.getRecord({
+            ...deployment,
+            resource,
+            owner,
+            key: schema ? nearKey(schema, key) : undefined
+          });
         }
       };
     }

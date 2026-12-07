@@ -12,6 +12,7 @@ interface DubheLock {
   resources: Record<string, FieldSnapshot>;
   objects: Record<string, FieldSnapshot>;
   scenes: Record<string, FieldSnapshot>;
+  structs?: Record<string, FieldSnapshot>;
 }
 
 /** Extract the field map for a resource entry (handles both shorthand and full form). */
@@ -52,7 +53,13 @@ function buildLock(config: DubheConfig): DubheLock {
     scenes[name] = objectOrSceneFields(entry);
   }
 
-  return { version: 1, resources, objects, scenes };
+  return {
+    version: 1,
+    resources,
+    objects,
+    scenes,
+    ...(config.structs && { structs: config.structs })
+  };
 }
 
 type SectionName = 'resources' | 'objects' | 'scenes';
@@ -116,6 +123,13 @@ export function checkAndUpdateLock(rootDir: string, config: DubheConfig): void {
     checkSection('resources', oldLock.resources ?? {}, newLock.resources);
     checkSection('objects', oldLock.objects ?? {}, newLock.objects);
     checkSection('scenes', oldLock.scenes ?? {}, newLock.scenes);
+    for (const [name, layout] of Object.entries(oldLock.structs ?? {})) {
+      if (JSON.stringify(newLock.structs?.[name]) !== JSON.stringify(layout)) {
+        throw new Error(
+          `[dubhe] Breaking change detected in structs.${name}. Define a new struct name for the new layout.`
+        );
+      }
+    }
   }
 
   writeFileSync(lockPath, JSON.stringify(newLock, null, 2) + '\n', 'utf-8');

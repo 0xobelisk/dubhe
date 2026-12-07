@@ -20,6 +20,7 @@
     "type-check": "tsc --noEmit"
   },
   "dependencies": {
+    "@0xobelisk/schema": "workspace:*",
     "chalk": "^5.0.1",
     "esbuild": "^0.17.15",
     "find-up": "^6.3.0"

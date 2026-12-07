@@ -1,7 +1,12 @@
 import { Address, type rpc } from '@stellar/stellar-sdk';
-import { normalizeDeployment, resourceSchemas, type Resources } from '../indexed/types';
+import {
+  normalizeDeployment,
+  structuredResourceSchemas,
+  type Resources,
+  type Structs
+} from '../indexed/types';
 import { stellarChainId } from '../stellar/client';
-import { decodeStellarRecord } from '../stellar/records';
+import { decodeStellarKey, decodeStellarRecord } from '../stellar/records';
 import type { EventSource, IndexedEvent } from './store';
 
 export function createStellarSource(config: {
@@ -10,6 +15,7 @@ export function createStellarSource(config: {
   address: string;
   fromLedger: bigint;
   resources: Resources;
+  structs?: Structs;
   ledgersPerPoll?: number;
   eventsPerPage?: number;
 }): EventSource {
@@ -18,7 +24,12 @@ export function createStellarSource(config: {
     chainId: config.chainId,
     address: config.address
   });
-  const schemas = new Map(resourceSchemas(config.resources).map((schema) => [schema.name, schema]));
+  const schemas = new Map(
+    structuredResourceSchemas(config.resources, config.structs).map((schema) => [
+      schema.name,
+      schema
+    ])
+  );
   const span = config.ledgersPerPoll ?? 128;
   const limit = config.eventsPerPage ?? 100;
   if (
@@ -42,13 +53,36 @@ export function createStellarSource(config: {
       event.contractId?.contractId() !== deployment.address
     )
       return;
-    const [namespace, kind, owner, ...tail] = event.topic;
-    if (namespace?.type !== 'scvSymbol' || namespace.sym.toString() !== 'dubhe') return;
+    const [namespace, kind, owner, operation, ...tail] = event.topic;
+    if (namespace?.type !== 'scvSymbol') return;
+    const family = namespace.sym.toString();
+    if (family !== 'dubhe' && family !== 'dubhe2') return;
     if (kind?.type !== 'scvSymbol') throw new Error('Missing Dubhe Stellar resource topic');
     const schema = schemas.get(kind.sym.toString());
     if (!schema) return;
-    if (tail.length || (schema.global ? owner !== undefined : owner?.type !== 'scvAddress')) {
-      throw new Error('Invalid Dubhe Stellar event owner');
+    const keyed = family === 'dubhe2';
+    if (
+      keyed !== Boolean(schema.keys) ||
+      tail.length ||
+      (schema.global ? owner !== undefined : owner?.type !== 'scvAddress') ||
+      (keyed ? operation?.type !== 'scvSymbol' : operation !== undefined)
+    ) {
+      throw new Error('Invalid Dubhe Stellar event topics');
+    }
+    const action = operation?.type === 'scvSymbol' ? operation.sym.toString() : undefined;
+    let key: ReturnType<typeof decodeStellarKey> | undefined;
+    let change: IndexedEvent['change'];
+    if (!keyed) {
+      change = { kind: 'set', value: decodeStellarRecord(schema, event.value) };
+    } else if (action === 'delete') {
+      key = decodeStellarKey(schema, event.value);
+      change = { kind: 'delete' };
+    } else if (action === 'set' && event.value.type === 'scvVec' && event.value.vec?.length === 2) {
+      const [keyValue, value] = event.value.vec;
+      key = decodeStellarKey(schema, keyValue);
+      change = { kind: 'set', value: decodeStellarRecord(schema, value) };
+    } else {
+      throw new Error('Invalid Dubhe Stellar keyed event');
     }
     if (!event.id || !/^[a-f0-9]{64}$/.test(event.txHash))
       throw new Error('Invalid Stellar event identity');
@@ -60,7 +94,8 @@ export function createStellarSource(config: {
       height: BigInt(event.ledger),
       resource: schema.name,
       owner: owner && Address.fromScVal(owner).toString(),
-      change: { kind: 'set', value: decodeStellarRecord(schema, event.value) }
+      ...(key && { key }),
+      change
     };
   }
 

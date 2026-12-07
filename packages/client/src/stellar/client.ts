@@ -1,6 +1,7 @@
 import { Buffer } from 'buffer';
 import {
   Address,
+  Asset,
   BASE_FEE,
   Contract,
   Operation,
@@ -9,11 +10,25 @@ import {
   hash,
   rpc,
   type Transaction,
-  type xdr
+  xdr
 } from '@stellar/stellar-sdk';
 import { createIndexClient } from '../indexed/client';
-import { normalizeDeployment, resourceSchemas, type Resources } from '../indexed/types';
-import { decodeStellarRecord, resourceKey } from './records';
+import {
+  normalizeAddress,
+  normalizeDeployment,
+  structuredResourceSchemas,
+  type RecordValue,
+  type Resources,
+  type Structs
+} from '../indexed/types';
+import {
+  decodeStellarKey,
+  decodeStellarRecord,
+  encodeStellarKey,
+  encodeStellarRecord,
+  resourceKey,
+  type StellarKey
+} from './records';
 
 export function stellarChainId(networkPassphrase: string) {
   return Buffer.from(hash(Buffer.from(networkPassphrase, 'utf8'))).toString('hex');
@@ -28,12 +43,18 @@ export function createClient(config: {
   server: rpc.Server;
   networkPassphrase: string;
   resources: Resources;
+  structs?: Structs;
   signer?: StellarSigner;
   indexUrl?: string;
 }) {
   const { server, networkPassphrase } = config;
   const chainId = stellarChainId(networkPassphrase);
-  const schemas = new Map(resourceSchemas(config.resources).map((schema) => [schema.name, schema]));
+  const schemas = new Map(
+    structuredResourceSchemas(config.resources, config.structs).map((schema) => [
+      schema.name,
+      schema
+    ])
+  );
   const index = config.indexUrl ? createIndexClient(config.indexUrl) : undefined;
 
   async function ensureChain() {
@@ -77,14 +98,23 @@ export function createClient(config: {
   }
 
   return {
-    async deploy(wasm: Uint8Array) {
+    async ensureNativeAsset() {
+      const asset = Asset.native();
+      const id = asset.contractId(networkPassphrase);
+      await ensureChain();
+      const { entries } = await server.getLedgerEntries(new Contract(id).getFootprint());
+      if (!entries.length) await submit(Operation.createStellarAssetContract({ asset }));
+      return id;
+    },
+    async deploy(wasm: Uint8Array, constructorArgs?: xdr.ScVal[]) {
       if (!config.signer) throw new Error('An account signer is required for Stellar deployment');
       const upload = await submit(Operation.uploadContractWasm({ wasm: Buffer.from(wasm) }));
       if (upload.returnValue?.type !== 'scvBytes') throw new Error('Missing Stellar WASM hash');
       const publication = await submit(
         Operation.createCustomContract({
           address: Address.fromString(config.signer.publicKey),
-          wasmHash: upload.returnValue.bytes.value
+          wasmHash: upload.returnValue.bytes.value,
+          constructorArgs
         })
       );
       if (publication.returnValue?.type !== 'scvAddress')
@@ -94,9 +124,9 @@ export function createClient(config: {
     contract(address: string) {
       const deployment = normalizeDeployment({ chain: 'stellar', chainId, address });
       const contract = new Contract(deployment.address);
-      async function inspectResource(resource: string, owner?: string) {
+      async function inspectResource(resource: string, owner?: string, input?: StellarKey) {
         const schema = schemaOf(resource);
-        const key = resourceKey(deployment.address, schema, owner);
+        const key = resourceKey(deployment.address, schema, owner, input);
         await ensureChain();
         const result = await server.getLedgerEntries(key);
         if (!result.entries.length) return null;
@@ -120,18 +150,48 @@ export function createClient(config: {
         write(method: string, args: xdr.ScVal[] = []) {
           return submit(contract.call(method, ...args));
         },
-        inspectResource,
-        async readResource(resource: string, owner?: string) {
-          return (await inspectResource(resource, owner))?.value ?? null;
+        encodeKey(resource: string, key: StellarKey) {
+          return encodeStellarKey(schemaOf(resource), key);
         },
-        restoreResource(resource: string, owner?: string) {
-          const key = resourceKey(deployment.address, schemaOf(resource), owner);
+        encodeRecord(resource: string, value: RecordValue) {
+          return encodeStellarRecord(schemaOf(resource), value);
+        },
+        async transferResource(resource: string, recipient: string, key: StellarKey) {
+          const schema = schemaOf(resource);
+          const definition = config.resources[resource];
+          if (!schema.keys || typeof definition === 'string' || !definition.transferable)
+            throw new Error('Stellar resource cannot be transferred: ' + resource);
+          const signer = config.signer;
+          if (!signer) throw new Error('A signer is required for Stellar transfers');
+          return submit(
+            contract.call(
+              'dubhe_transfer',
+              xdr.ScVal.scvSymbol(resource),
+              Address.fromString(signer.publicKey).toScVal(),
+              encodeStellarKey(schema, key)!,
+              Address.fromString(normalizeAddress('stellar', recipient)).toScVal()
+            )
+          );
+        },
+        inspectResource,
+        async readResource(resource: string, owner?: string, key?: StellarKey) {
+          return (await inspectResource(resource, owner, key))?.value ?? null;
+        },
+        restoreResource(resource: string, owner?: string, input?: StellarKey) {
+          const key = resourceKey(deployment.address, schemaOf(resource), owner, input);
           const data = new SorobanDataBuilder().setReadWrite([key]).build();
           return submit(Operation.restoreFootprint({}), data);
         },
-        query(resource: string, owner?: string) {
+        query(resource: string, owner?: string, input?: StellarKey) {
           if (!index) throw new Error('An index URL is required to query indexed records');
-          return index.getRecord({ ...deployment, resource, owner });
+          const schema = schemas.get(resource);
+          const key = schema && encodeStellarKey(schema, input);
+          return index.getRecord({
+            ...deployment,
+            resource,
+            owner,
+            key: key && decodeStellarKey(schema!, key)
+          });
         }
       };
     }

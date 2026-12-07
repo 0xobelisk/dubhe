@@ -1,10 +1,13 @@
+import { Buffer } from 'buffer';
 import { PublicKey, type Connection } from '@solana/web3.js';
-import { decodeRecord } from '../solana/records';
-import { normalizeDeployment, resourceSchemas, type Resources } from '../indexed/types';
+import { decodeRecord, solanaSchemas } from '../solana/records';
+import { KEYED_TAG, unpackKey, unpackRecord } from '../solana/keyed';
+import { normalizeDeployment, type Resources, type Structs } from '../indexed/types';
 import type { EventSource, IndexedEvent } from './store';
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const eventTag = Buffer.from('dubhe:v1').toString('base64');
+const keyedTag = KEYED_TAG.toString('base64');
 
 export function createSolanaSource(config: {
   connection: Connection;
@@ -12,6 +15,7 @@ export function createSolanaSource(config: {
   programId: string;
   fromSlot: bigint;
   resources: Resources;
+  structs?: Structs;
   slotsPerPoll?: number;
 }): EventSource {
   const deployment = normalizeDeployment({
@@ -19,7 +23,7 @@ export function createSolanaSource(config: {
     chainId: config.chainId,
     address: config.programId
   });
-  const schemas = new Map(resourceSchemas(config.resources).map((schema) => [schema.name, schema]));
+  const { schemas, legacy } = solanaSchemas(config.resources, config.structs);
   const batch = config.slotsPerPoll ?? 64;
   if (
     !schemas.size ||
@@ -64,7 +68,17 @@ export function createSolanaSource(config: {
         });
         if (!block) throw new Error(`Solana returned no block at confirmed slot ${slot}`);
         for (const { meta, transaction } of block.transactions) {
-          if (!meta || meta.err || !meta.logMessages) continue;
+          const mentionsTarget = () =>
+            [
+              ...(transaction.message?.staticAccountKeys ?? []),
+              ...(meta?.loadedAddresses?.writable ?? []),
+              ...(meta?.loadedAddresses?.readonly ?? [])
+            ].some((key) => key.toBase58() === deployment.address);
+          if (meta?.err) continue;
+          if (!meta?.logMessages) {
+            if (mentionsTarget()) throw new Error('Missing Solana program logs');
+            continue;
+          }
           const stack: { program: string; events: IndexedEvent[] }[] = [];
           const pending: IndexedEvent[] = [];
           let targetInvoked = false;
@@ -87,24 +101,48 @@ export function createSolanaSource(config: {
               }
               continue;
             }
-            if (line === 'Log truncated' && targetInvoked)
+            if (line === 'Log truncated' && (targetInvoked || mentionsTarget()))
               throw new Error('Solana program logs were truncated');
             const emitter = stack[stack.length - 1];
             if (emitter?.program !== deployment.address || !line.startsWith('Program data: '))
               continue;
-            const [tag, resourceBytes, ownerBytes, valueBytes, ...rest] = line.slice(14).split(' ');
-            if (tag !== eventTag) continue;
-            if (
-              resourceBytes === undefined ||
-              ownerBytes === undefined ||
-              valueBytes === undefined ||
-              rest.length
-            ) {
-              throw new Error('Malformed Dubhe Solana event');
-            }
+            const [tag, resourceBytes, ownerBytes, ...data] = line.slice(14).split(' ');
+            if (tag !== eventTag && tag !== keyedTag) continue;
+            if (resourceBytes === undefined || ownerBytes === undefined)
+              throw new Error('Malformed Solana event identity');
             const resource = decoder.decode(Buffer.from(resourceBytes, 'base64'));
             const schema = schemas.get(resource);
             if (!schema) continue;
+            if (tag === keyedTag) {
+              const [keyBytes, op, payload] = data;
+              if (
+                !schema.keys ||
+                !ownerBytes ||
+                !keyBytes ||
+                (op !== 'AA==' && op !== 'AQ==') ||
+                (op === 'AA==' ? data.length !== 3 || !payload : data.length !== 2)
+              )
+                throw new Error('Malformed Solana keyed resource event');
+              emitter.events.push({
+                transaction: transaction.signatures[0],
+                index,
+                height: BigInt(slot),
+                resource,
+                owner: new PublicKey(Buffer.from(ownerBytes, 'base64')).toBase58(),
+                key: unpackKey(schema, Buffer.from(keyBytes, 'base64')),
+                change:
+                  op === 'AQ=='
+                    ? { kind: 'delete' }
+                    : {
+                        kind: 'set',
+                        value: unpackRecord(schema, Buffer.from(payload, 'base64'))
+                      }
+              });
+              continue;
+            }
+            if (schema.keys || data.length !== 1) {
+              throw new Error('Malformed Dubhe Solana event');
+            }
             if (schema.global !== (ownerBytes === ''))
               throw new Error('Malformed Dubhe Solana event owner');
             const owner = schema.global
@@ -118,7 +156,7 @@ export function createSolanaSource(config: {
               owner,
               change: {
                 kind: 'set',
-                value: decodeRecord(schema, Buffer.from(valueBytes, 'base64'))
+                value: decodeRecord(legacy.get(resource)!, Buffer.from(data[0], 'base64'))
               }
             });
           }

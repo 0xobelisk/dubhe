@@ -1,7 +1,18 @@
-import { base58 } from '@scure/base';
+import { base58, bech32 } from '@scure/base';
 import { StrKey } from '@stellar/stellar-sdk';
+import type { RecordValue, ScalarValue } from '@0xobelisk/schema';
 
-const chains = ['sui', 'evm', 'solana', 'near', 'aptos', 'stellar'] as const;
+const chains = [
+  'sui',
+  'evm',
+  'solana',
+  'near',
+  'aptos',
+  'stellar',
+  'cosmwasm',
+  'starknet',
+  'ton'
+] as const;
 export type Chain = (typeof chains)[number];
 
 export function isChain(value: unknown): value is Chain {
@@ -16,20 +27,24 @@ export interface Deployment {
   address: string;
 }
 
-export type Scalar = 'u8' | 'u32' | 'u64' | 'u128' | 'u256' | 'bool' | 'address';
-export type ScalarValue = string | boolean;
-export type RecordValue = Record<string, ScalarValue>;
-export type ResourceDefinition = {
-  fields: Record<string, string>;
-  global?: boolean;
-  keys?: string[];
-};
-export type Resources = Record<string, string | ResourceDefinition>;
-
+export {
+  resourceSchemas,
+  structuredResourceSchemas,
+  type FieldType,
+  type FieldValue,
+  type RecordValue,
+  type ResourceDefinition,
+  type Resources,
+  type Scalar,
+  type ScalarValue,
+  type Structs
+} from '@0xobelisk/schema';
 export interface RecordQuery extends Deployment {
   resource: string;
   /** Omit for global resources. */
   owner?: string;
+  /** Ordered resource key fields. Omit for unkeyed resources. */
+  key?: readonly ScalarValue[];
 }
 
 export interface IndexedRecord {
@@ -40,6 +55,28 @@ export interface IndexedRecord {
 }
 
 export function normalizeAddress(chain: Chain, address: string): string {
+  if (chain === 'cosmwasm') {
+    if (!address.includes('1') || address !== address.toLowerCase()) {
+      throw new Error('Expected a lowercase Cosmos address');
+    }
+    const decoded = bech32.decode(address as `${string}1${string}`);
+    const size = bech32.fromWords(decoded.words).length;
+    if (size !== 20 && size !== 32) throw new Error('Invalid Cosmos address length');
+    return address;
+  }
+  if (chain === 'starknet') {
+    if (!/^0x[0-9a-f]{1,64}$/i.test(address) || BigInt(address) >= (1n << 251n) - 256n) {
+      throw new Error('Invalid Starknet address');
+    }
+    return '0x' + BigInt(address).toString(16);
+  }
+  if (chain === 'ton') {
+    const match = /^(0|-?[1-9][0-9]{0,9}):([0-9a-f]{64})$/i.exec(address);
+    if (!match || BigInt(match[1]) < -2147483648n || BigInt(match[1]) > 2147483647n) {
+      throw new Error('Invalid raw TON address');
+    }
+    return address.toLowerCase();
+  }
   if (chain === 'stellar') {
     if (StrKey.isValidContract(address) || StrKey.isValidEd25519PublicKey(address)) return address;
     throw new Error(`Invalid Stellar address: ${address}`);
@@ -81,6 +118,9 @@ export function normalizeDeployment(deployment: Deployment): Deployment {
     aptos: () => /^(0|[1-9][0-9]{0,2})$/.test(chainId) && Number(chainId) <= 255,
     near: () => /^[a-z0-9]+(?:[-_.][a-z0-9]+)*$/.test(chainId),
     stellar: () => /^[a-f0-9]{64}$/.test(chainId),
+    cosmwasm: () => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(chainId),
+    starknet: () => /^0x[1-9a-f][0-9a-f]{0,62}$/.test(chainId),
+    ton: () => /^[a-f0-9]{64}$/.test(chainId),
     sui: () => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(chainId),
     solana: () => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(chainId)
   }[deployment.chain]();
@@ -91,29 +131,13 @@ export function normalizeDeployment(deployment: Deployment): Deployment {
   return { ...deployment, address: normalizeAddress(deployment.chain, deployment.address) };
 }
 
-const scalars: ReadonlySet<string> = new Set([
-  'u8',
-  'u32',
-  'u64',
-  'u128',
-  'u256',
-  'bool',
-  'address'
-]);
-
-export function resourceSchemas(resources: Resources) {
-  return Object.entries(resources).map(([name, definition]) => {
-    const resource =
-      typeof definition === 'string' ? { fields: { value: definition } } : definition;
-    const fields = Object.entries(resource.fields);
-    if (
-      !/^[A-Za-z_][A-Za-z_0-9]*$/.test(name) ||
-      resource.keys?.length ||
-      !fields.length ||
-      fields.some(([field, type]) => !/^[A-Za-z_][A-Za-z_0-9]*$/.test(field) || !scalars.has(type))
-    ) {
-      throw new Error(`Unsupported indexed resource: ${name}`);
-    }
-    return { name, fields: fields as [string, Scalar][], global: resource.global === true };
-  });
+export function encodeRecordKey(key?: readonly ScalarValue[]): string {
+  if (key === undefined) return '';
+  if (
+    !Array.isArray(key) ||
+    !key.length ||
+    key.some((part) => typeof part !== 'boolean' && (typeof part !== 'string' || part === ''))
+  )
+    throw new Error('Invalid indexed record key');
+  return JSON.stringify(key);
 }

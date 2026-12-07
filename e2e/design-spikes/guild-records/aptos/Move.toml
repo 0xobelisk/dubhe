@@ -1,0 +1,11 @@
+[package]
+name = "guild_storage_spike"
+version = "0.1.0"
+
+[addresses]
+guild_storage_spike = "0xcafe"
+
+[dependencies.AptosFramework]
+git = "https://github.com/aptos-labs/aptos-core.git"
+subdir = "aptos-move/framework/aptos-framework"
+rev = "aptos-cli-v9.6.0"

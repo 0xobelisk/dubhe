@@ -4,8 +4,10 @@ export { createIndexClient } from '../indexed/client';
 export type {
   Deployment,
   IndexedRecord,
+  RecordValue,
   RecordQuery,
   Resources,
   Scalar,
-  ScalarValue
+  ScalarValue,
+  Structs
 } from '../indexed/types';

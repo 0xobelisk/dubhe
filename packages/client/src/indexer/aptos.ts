@@ -1,10 +1,11 @@
 import type { AptosInteractor } from '@0xobelisk/aptos-client';
-import { decodeAptosRecord } from '../aptos/records';
+import { decodeAptosKey, decodeAptosRecord } from '../aptos/records';
 import {
   normalizeAddress,
   normalizeDeployment,
-  resourceSchemas,
-  type Resources
+  structuredResourceSchemas,
+  type Resources,
+  type Structs
 } from '../indexed/types';
 import type { EventSource, IndexedEvent } from './store';
 
@@ -17,6 +18,7 @@ export function createAptosSource(config: {
   address: string;
   fromVersion: bigint;
   resources: Resources;
+  structs?: Structs;
   transactionsPerPoll?: number;
 }): EventSource {
   const deployment = normalizeDeployment({
@@ -25,7 +27,10 @@ export function createAptosSource(config: {
     address: config.address
   });
   const schemas = new Map(
-    resourceSchemas(config.resources).map((schema) => [`resource_${schema.name}`, schema])
+    structuredResourceSchemas(config.resources, config.structs).map((schema) => [
+      `resource_${schema.name}`,
+      schema
+    ])
   );
   const limit = config.transactionsPerPoll ?? 64;
   if (
@@ -66,8 +71,30 @@ export function createAptosSource(config: {
         for (const [index, event] of transaction.events.entries()) {
           const [address, module, name, ...tail] = event.type.split('::');
           const schema = schemas.get(module);
-          if (!schema || name !== 'RecordSet' || tail.length) continue;
+          if (
+            !schema ||
+            !['RecordSet', 'KeyedRecordSet', 'KeyedRecordDelete'].includes(name) ||
+            tail.length
+          )
+            continue;
           if (normalizeAddress('aptos', address) !== deployment.address) continue;
+          if (Boolean(schema.keys) === (name === 'RecordSet'))
+            throw new Error('Aptos event does not match resource key schema');
+          if (schema.keys) {
+            const identity = decodeAptosKey(schema, event.data.key);
+            events.push({
+              transaction: transaction.hash,
+              index,
+              height,
+              resource: schema.name,
+              ...identity,
+              change:
+                name === 'KeyedRecordDelete'
+                  ? { kind: 'delete' }
+                  : { kind: 'set', value: decodeAptosRecord(schema, event.data.value) }
+            });
+            continue;
+          }
           const { owner, value } = event.data;
           if (schema.global ? owner !== undefined : typeof owner !== 'string') {
             throw new Error('Invalid Dubhe Aptos event owner');
