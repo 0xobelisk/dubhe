@@ -1,7 +1,7 @@
 import { base58 } from '@scure/base';
 import { StrKey } from '@stellar/stellar-sdk';
 
-const chains = ['sui', 'evm', 'solana', 'near', 'aptos', 'stellar'] as const;
+const chains = ['sui', 'evm', 'solana', 'near', 'aptos', 'stellar', 'obelisk'] as const;
 export type Chain = (typeof chains)[number];
 
 export function isChain(value: unknown): value is Chain {
@@ -80,6 +80,7 @@ export function normalizeDeployment(deployment: Deployment): Deployment {
     evm: () => /^[1-9][0-9]*$/.test(chainId),
     aptos: () => /^(0|[1-9][0-9]{0,2})$/.test(chainId) && Number(chainId) <= 255,
     near: () => /^[a-z0-9]+(?:[-_.][a-z0-9]+)*$/.test(chainId),
+    obelisk: () => /^[a-z0-9]+(?:[-_.][a-z0-9]+)*$/.test(chainId),
     stellar: () => /^[a-f0-9]{64}$/.test(chainId),
     sui: () => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(chainId),
     solana: () => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(chainId)

@@ -124,3 +124,22 @@ pnpm --filter dubhe-e2e-test test:integration tests/integration/stellar-archive.
 ```
 
 The archive fixture extends the lifetime of the contract and its Wasm while the record's own TTL expires. It checks that the active ledger read returns empty during archival, restores the exact persistent key, and compares the restored ledger value with the existing indexed value. It also verifies that restoration emits no Counter update and that SQLite retains the same value after reopening.
+
+## Obelisk Ledger and Sui Counter regression
+
+Start a fresh four-validator Counter devnet from `dubhe-chain-poc` with
+`dubhe_getCounterDeployment` and `dubhe_getFinalizedEvents` enabled. Point
+`DUBHE_OBELISK_POC_DIR` to that checkout and `DUBHE_OBELISK_RPC` to its
+validator 0. Start Sui and its faucet as described above. The PoC checkout's
+`dubhe/dubhe.config.ts` supplies the owner-scoped `u64` Counter schema for
+the Sui deployment as well.
+
+```sh
+DUBHE_OBELISK_E2E=1 DUBHE_OBELISK_POC_DIR=/path/to/dubhe-chain-poc \
+DUBHE_OBELISK_RPC=http://127.0.0.1:47100 \
+pnpm --filter dubhe-e2e-test test:integration tests/integration/multi-chain-counter.test.ts
+```
+
+The Obelisk SDK submits the PoC's signed Counter commands over JSON-RPC.
+The fixture pauses indexing for two finalized Obelisk writes, reopens SQLite,
+and checks that both were recovered once and that Sui's value stays at 11.

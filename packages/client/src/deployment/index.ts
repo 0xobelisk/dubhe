@@ -43,13 +43,21 @@ export interface StellarDeployment extends DeploymentPointer {
   chain: 'stellar';
 }
 
+export interface ObeliskDeployment extends DeploymentPointer {
+  chain: 'obelisk';
+  allowlistSha256?: string;
+  dappHubId?: string;
+  dappStorageId?: string;
+}
+
 export type DeploymentEntry =
   | SuiDeployment
   | EvmDeployment
   | SolanaDeployment
   | NearDeployment
   | AptosDeployment
-  | StellarDeployment;
+  | StellarDeployment
+  | ObeliskDeployment;
 
 export interface DeploymentManifest {
   version: 1;
@@ -123,6 +131,21 @@ function parseEntry(value: unknown): DeploymentEntry {
       dappHubId: normalizeAddress('sui', string(entry.dappHubId, 'dappHubId')),
       dappStorageId: normalizeAddress('sui', string(entry.dappStorageId, 'dappStorageId'))
     };
+  }
+  if (chain === 'obelisk') {
+    const out: ObeliskDeployment = { ...pointer, chain };
+    if (entry.allowlistSha256 !== undefined) {
+      const sha = string(entry.allowlistSha256, 'allowlistSha256').toLowerCase().replace(/^0x/, '');
+      if (!/^[a-f0-9]{64}$/.test(sha)) throw new Error('Invalid Obelisk allowlistSha256');
+      out.allowlistSha256 = sha;
+    }
+    if (entry.dappHubId !== undefined) {
+      out.dappHubId = normalizeAddress('obelisk', string(entry.dappHubId, 'dappHubId'));
+    }
+    if (entry.dappStorageId !== undefined) {
+      out.dappStorageId = normalizeAddress('obelisk', string(entry.dappStorageId, 'dappStorageId'));
+    }
+    return out;
   }
   return { ...pointer, chain };
 }
